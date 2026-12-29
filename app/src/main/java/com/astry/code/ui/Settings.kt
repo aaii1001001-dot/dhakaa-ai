@@ -58,6 +58,7 @@ import com.astry.code.agent.TOOLS
 import com.astry.code.data.Agent
 import com.astry.code.llm.PROVIDERS
 import java.util.UUID
+import kotlin.math.roundToInt
 
 val EFFORT = listOf("عادي", "متوسط", "عميق")
 
@@ -81,7 +82,7 @@ fun ModelSheet(vm: AppVm) = Sheet("اختر النموذج", { vm.modelSheet = f
     Spacer(Modifier.height(10.dp))
     Column(Modifier.fillMaxWidth().background(Card, RoundedCornerShape(20.dp)).then(if (vm.effort == 2) Modifier.border(1.dp, Ice.copy(alpha = .6f), RoundedCornerShape(20.dp)) else Modifier).padding(16.dp, 12.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { Text("التفكير", fontWeight = FontWeight.Medium); Text(EFFORT[vm.effort], color = if (vm.effort == 2) Ice else Dim) }
-        Slider(vm.effort.toFloat(), { vm.chooseEffort(it.toInt()) }, Modifier.semantics { contentDescription = "مستوى التفكير" }, valueRange = 0f..2f, steps = 1, colors = SliderDefaults.colors(thumbColor = Pearl, activeTrackColor = Ice, inactiveTrackColor = Line, activeTickColor = Color.Black, inactiveTickColor = Dim))
+        Slider(vm.effort.toFloat(), { vm.chooseEffort(it.roundToInt()) }, Modifier.semantics { contentDescription = "مستوى التفكير" }, valueRange = 0f..2f, steps = 1, colors = SliderDefaults.colors(thumbColor = Pearl, activeTrackColor = Ice, inactiveTrackColor = Line, activeTickColor = Color.Black, inactiveTickColor = Dim))
         Text("النماذج التي لا تدعم هذا الخيار تعمل بمستواها المعتاد.", color = Dim, fontSize = 12.5.sp)
     }
     Spacer(Modifier.height(10.dp))
@@ -137,7 +138,9 @@ fun SettingsScreen(vm: AppVm) {
     var page by remember { mutableStateOf("") }
     var name by remember { mutableStateOf(vm.userName) }
     var rules by remember { mutableStateOf(vm.instructions) }
-    val back = { vm.saveProfile(name, rules); if (page.isEmpty()) vm.screen = Screen.HOME else page = "" }
+    DisposableEffect(Unit) { onDispose { vm.saveProfile(name, rules) } }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) { vm.saveProfile(name, rules) }
+    val back = { if (page.isEmpty()) vm.screen = Screen.HOME else page = "" }
     BackHandler(!vm.drawer, back)
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal = 14.dp)) {
         TopBar(when (page) { "memory" -> "الذاكرة"; "licenses" -> "التراخيص"; else -> "الإعدادات" }, back)

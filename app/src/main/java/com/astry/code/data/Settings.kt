@@ -57,6 +57,7 @@ class Settings(ctx: Context, private val vault: Vault = Vault()) {
     fun model(provider: String) = s("model_$provider")
     fun setModel(provider: String, m: String) = put("model_$provider", m)
     fun key(provider: String): String = s("key_$provider").let { if (it.isEmpty()) "" else vault.open(it).orEmpty() }
+    fun hasKey(provider: String) = s("key_$provider").isNotEmpty()
     fun setKey(provider: String, k: String) = put("key_$provider", if (k.isEmpty()) "" else vault.seal(k))
 
     var roots: List<String>

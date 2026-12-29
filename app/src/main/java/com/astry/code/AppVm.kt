@@ -186,6 +186,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         val run = Runner(llm, tools, { agents }, ::systemPrompt)
         job = viewModelScope.launch {
             var chat = chatId
+            var live = "" // the unfinished reply, kept if the run is cut
             try {
                 withContext(Dispatchers.IO) {
                     before()
@@ -199,6 +200,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                 val ev = object : RunEvents {
                     private var last = 0L
                     override fun onDelta(text: String, reasoning: String) {
+                        live = text
                         // At most ~20 updates a second: parsing Markdown for every token would stutter.
                         val now = System.nanoTime()
                         if (now - last < 50_000_000) return
@@ -206,6 +208,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                         viewModelScope.launch { if (chatId == id && running) { streamText = text; streamReasoning = reasoning } }
                     }
                     override suspend fun onMessage(m: Msg) {
+                        live = ""
                         val s = withContext(NonCancellable + Dispatchers.IO) { db.add(id, m) }
                         withContext(Dispatchers.Main) { if (chatId == id) { messages.add(s); streamText = ""; streamReasoning = "" } }
                     }
@@ -216,10 +219,10 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                 running = false
                 if (fresh) title(e, id, user)
             } catch (x: CancellationException) {
-                saveCut(chat, "أوقفت الرد.")
+                saveCut(chat, live, "أوقفت الرد.")
                 throw x
             } catch (x: Exception) {
-                saveCut(chat, x.message ?: "حدث خطأ غير متوقع")
+                saveCut(chat, live, x.message ?: "حدث خطأ غير متوقع")
             } finally {
                 if (job === coroutineContext[Job]) { running = false; pending = null }
                 withContext(NonCancellable + Dispatchers.IO) { refreshChats() }
@@ -228,10 +231,10 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     }
 
     /** Keeps whatever text had arrived when a reply was stopped or failed. */
-    private suspend fun saveCut(chat: Long?, why: String) = withContext(NonCancellable) {
+    private suspend fun saveCut(chat: Long?, text: String, why: String) = withContext(NonCancellable) {
         val c = chat ?: return@withContext
         val here = chatId == c
-        val m = Msg(role = "assistant", content = if (here) streamText else "", error = why)
+        val m = Msg(role = "assistant", content = text, error = why)
         val s = withContext(Dispatchers.IO) { runCatching { db.add(c, m) }.getOrNull() }
         if (here && s != null) { messages.add(s); streamText = ""; streamReasoning = "" }
     }
@@ -281,7 +284,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         return null
     }
 
-    fun hasKey(p: Provider) = set.key(p.id).isNotEmpty()
+    fun hasKey(p: Provider) = set.hasKey(p.id)
     fun ready() = checkUrl(if (provider.id == "custom") set.customUrl else provider.url) == null && (!provider.needsKey || hasKey(provider))
 
     fun loadModels() {
