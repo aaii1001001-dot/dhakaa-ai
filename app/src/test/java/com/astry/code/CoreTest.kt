@@ -164,6 +164,12 @@ class CoreTest {
         assertEquals("2 * 3 * 4 snake_case_name", inline("2 * 3 * 4 snake_case_name").text)
     }
 
+    @Test fun arabicLinesStayRightToLeft() {
+        val rtl = androidx.compose.ui.text.style.TextDirection.Rtl
+        listOf("`code` داخلي", "Kotlin لغة حديثة وسهلة", "مرحبا").forEach { assertEquals(it, rtl, com.astry.code.ui.direction(it)) }
+        listOf("The word سلام means peace in Arabic", "plain", "42").forEach { assertNotEquals(it, rtl, com.astry.code.ui.direction(it)) }
+    }
+
     @Test fun sixteenDistinctAgents() {
         assertEquals(16, BUILT_IN_AGENTS.map { it.id }.toSet().size)
         BUILT_IN_AGENTS.forEach { assertTrue(it.id, ALL_TOOLS.containsAll(it.tools)) }

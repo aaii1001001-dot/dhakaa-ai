@@ -140,7 +140,7 @@ fun VoiceMode(vm: AppVm, onClose: () -> Unit) {
         var engine: TextToSpeech? = null
         engine = TextToSpeech(ctx) { if (it == TextToSpeech.SUCCESS) tts = engine else note = "لا يوجد محرك نطق في هذا الهاتف. ستظهر الردود مكتوبة." }
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            private fun end(id: String?) { if (id == "last") ctx.mainExecutor.execute { if (speaking) { speaking = false; listen() } } }
+            private fun end(id: String?) { if (id == "last") android.os.Handler(android.os.Looper.getMainLooper()).post { if (speaking) { speaking = false; listen() } } }
             override fun onStart(id: String?) = Unit
             override fun onDone(id: String?) = end(id)
             @Deprecated("Deprecated in Java") override fun onError(id: String?) = end(id)

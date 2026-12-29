@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -156,6 +157,19 @@ fun highlight(code: String): AnnotatedString = buildAnnotatedString {
     }
 }
 
+/**
+ * An Arabic line often opens with an English name or a `symbol`, and the usual first-letter rule would flip it.
+ * The share of Arabic letters outside inline code decides instead.
+ */
+fun direction(s: String): TextDirection {
+    val letters = s.replace(Regex("`[^`]*`"), "").filter { it.isLetter() }
+    val arabic = letters.count { it in '\u0600'..'\u06FF' }
+    return if (arabic > 0 && arabic * 10 >= letters.length * 3) TextDirection.Rtl else TextDirection.Content
+}
+
+@Composable
+private fun dir(s: String) = LocalTextStyle.current.copy(textDirection = remember(s) { direction(s) })
+
 @Composable
 fun Markdown(src: String) {
     val blocks = remember(src) { parseMarkdown(src) }
@@ -165,15 +179,15 @@ fun Markdown(src: String) {
 @Composable
 private fun BlockView(b: Block) {
     when (b) {
-        is Block.Para -> Text(remember(b) { inline(b.text) }, Modifier.fillMaxWidth(), fontSize = 16.sp, lineHeight = 27.sp)
-        is Block.Head -> Text(remember(b) { inline(b.text) }, Modifier.fillMaxWidth().padding(top = 6.dp), fontSize = (23 - b.level * 2).coerceAtLeast(16).sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold)
+        is Block.Para -> Text(remember(b) { inline(b.text) }, Modifier.fillMaxWidth(), fontSize = 16.sp, lineHeight = 27.sp, style = dir(b.text))
+        is Block.Head -> Text(remember(b) { inline(b.text) }, Modifier.fillMaxWidth().padding(top = 6.dp), fontSize = (23 - b.level * 2).coerceAtLeast(16).sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, style = dir(b.text))
         is Block.Item -> Row(Modifier.padding(start = (b.depth * 16).dp), Arrangement.spacedBy(10.dp)) {
             Text(b.mark, color = Dim, fontSize = 16.sp, lineHeight = 27.sp)
-            Text(remember(b) { inline(b.text) }, Modifier.weight(1f), fontSize = 16.sp, lineHeight = 27.sp)
+            Text(remember(b) { inline(b.text) }, Modifier.weight(1f), fontSize = 16.sp, lineHeight = 27.sp, style = dir(b.text))
         }
         is Block.Quote -> Row(Modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) {
             Box(Modifier.width(3.dp).fillMaxHeight().background(Line, RoundedCornerShape(2.dp)))
-            Text(remember(b) { inline(b.text) }, color = Dim, fontSize = 15.sp, lineHeight = 26.sp)
+            Text(remember(b) { inline(b.text) }, color = Dim, fontSize = 15.sp, lineHeight = 26.sp, style = dir(b.text))
         }
         is Block.Code -> CodeView(b)
         is Block.Table -> Column(Modifier.clip(RoundedCornerShape(14.dp)).background(Card).horizontalScroll(rememberScrollState())) {
