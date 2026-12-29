@@ -22,6 +22,17 @@ class ScreensTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
     private val vm get() = androidx.lifecycle.ViewModelProvider(rule.activity)[AppVm::class.java]
 
+    // Robolectric's main looper only runs when asked, and replies arrive from background threads.
+    private fun await(ok: () -> Boolean) {
+        val end = System.nanoTime() + 15_000_000_000
+        while (true) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            if (ok()) break
+            check(System.nanoTime() < end) { "timed out; toast=${vm.toast} messages=${vm.messages.toList()}" }
+            Thread.sleep(20)
+        }
+    }
+
     private fun shot(name: String) {
         rule.waitForIdle()
         val f = File("build/screens/$name.png").apply { parentFile!!.mkdirs() }
@@ -60,5 +71,45 @@ class ScreensTest {
         rule.onNodeWithText("حفظ واتصال").assertExists()
         assert(vm.messages.isEmpty() && vm.input == "مرحبا")
         shot("8_provider")
+    }
+
+    /** Types in the real composer and follows a whole turn: stream, tool approval, saved chat, reopening it. */
+    @Test fun fullTurnThroughTheInterface() {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        val bodies = java.util.Collections.synchronizedList(ArrayList<String>())
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            private fun sse(vararg d: String) = okhttp3.mockwebserver.MockResponse().setBody(d.joinToString("") { "data: $it\n\n" } + "data: [DONE]\n\n")
+            override fun dispatch(r: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                if (r.path!!.endsWith("/models")) return okhttp3.mockwebserver.MockResponse().setBody("""{"data":[{"id":"m1"}]}""")
+                val b = r.body.readUtf8(); bodies += b
+                return when {
+                    "You name conversations" in b -> sse("""{"choices":[{"delta":{"content":"عنوان ذكي"},"finish_reason":"stop"}]}""")
+                    "\"role\":\"tool\"" in b -> sse("""{"choices":[{"delta":{"content":"حفظتها لك"},"finish_reason":"stop"}]}""")
+                    else -> sse("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"save_memory","arguments":"{\"fact\":\"يحب القهوة\"}"}}]},"finish_reason":"tool_calls"}]}""")
+                }
+            }
+        }
+        val app = org.robolectric.RuntimeEnvironment.getApplication() as App
+        rule.runOnUiThread {
+            org.junit.Assert.assertNull(vm.chooseProvider(com.astry.code.llm.PROVIDERS.last(), null, server.url("/v1").toString()))
+            vm.chooseModel("m1")
+        }
+        rule.onNodeWithContentDescription("اكتب رسالتك").performTextInput("تذكر أني أحب القهوة")
+        rule.onNodeWithContentDescription("إرسال").performClick()
+        await { vm.pending != null }
+        shot("9_approval")
+        org.junit.Assert.assertTrue(app.db.memories().isEmpty())
+        rule.onNodeWithText("وافق").performClick()
+        await { !vm.running && vm.chats.firstOrNull()?.title == "عنوان ذكي" }
+        rule.onNodeWithText("حفظتها لك").assertExists()
+        org.junit.Assert.assertEquals("يحب القهوة", app.db.memories().single().text)
+        rule.runOnUiThread { vm.newChat() }
+        rule.onNodeWithContentDescription("القائمة").performClick()
+        rule.onNodeWithText("عنوان ذكي").performClick()
+        await { vm.messages.size == 4 }
+        rule.onNodeWithText("حفظتها لك").assertExists()
+        rule.runOnUiThread { vm.deleteChat(vm.chats.single()) }
+        await { vm.chats.isEmpty() }
+        server.shutdown()
     }
 }

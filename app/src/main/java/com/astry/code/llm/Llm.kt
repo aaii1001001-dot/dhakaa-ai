@@ -191,7 +191,7 @@ class LlmClient(base: OkHttpClient) {
             val note = when (finish) {
                 "length" -> "توقف الرد لأنه بلغ حد الطول. اكتب «أكمل» للمتابعة."
                 "content_filter" -> "أوقف المزود هذا الرد بسبب سياسة المحتوى."
-                else -> null
+                else -> if (text.isBlank() && ok.isEmpty()) "أرجع النموذج رداً فارغاً. أعد المحاولة أو غيّر النموذج." else null
             }
             return Msg(role = "assistant", content = text.toString(), reasoning = reasoning.toString(), toolCalls = if (ok.isEmpty()) null else JSONArray(ok), error = note)
         }
