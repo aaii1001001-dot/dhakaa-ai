@@ -1,0 +1,256 @@
+package com.astry.code.llm
+
+import android.util.Base64
+import com.astry.code.data.Msg
+import com.astry.code.data.objects
+import com.astry.code.data.str
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+data class Provider(val id: String, val name: String, val url: String, val keyUrl: String = "", val needsKey: Boolean = true)
+
+val PROVIDERS = listOf(
+    Provider("opencode", "OpenCode Zen", "https://opencode.ai/zen/v1", "https://opencode.ai/auth"),
+    Provider("nous", "Nous (Hermes)", "https://inference-api.nousresearch.com/v1", "https://portal.nousresearch.com"),
+    Provider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "https://openrouter.ai/keys"),
+    Provider("anthropic", "Claude (Anthropic)", "https://api.anthropic.com/v1", "https://console.anthropic.com/settings/keys"),
+    Provider("openai", "OpenAI", "https://api.openai.com/v1", "https://platform.openai.com/api-keys"),
+    Provider("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "https://aistudio.google.com/apikey"),
+    Provider("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "https://platform.deepseek.com/api_keys"),
+    Provider("groq", "Groq", "https://api.groq.com/openai/v1", "https://console.groq.com/keys"),
+    Provider("custom", "خادمك الخاص", "", needsKey = false),
+)
+
+/** Where a request goes. */
+data class Endpoint(val provider: Provider, val url: String, val key: String, val model: String, val effort: Int = 0)
+
+class LlmException(message: String, val status: Int = 0) : IOException(message)
+
+/** Returns an Arabic explanation when [url] can't be used. Plain http is only for the user's own network. */
+fun checkUrl(url: String): String? {
+    val u = url.toHttpUrlOrNull() ?: return "الرابط غير صحيح. مثال: https://example.com/v1"
+    return if (!u.isHttps && !isPrivateHost(u.host)) "استخدم https. الاتصال غير المشفر مسموح فقط لخادم داخل شبكتك." else null
+}
+
+fun isPrivateHost(h: String): Boolean {
+    if (h == "localhost" || h.endsWith(".local") || h.endsWith(".internal")) return true
+    if (':' in h) return h == "::1" || h == "::" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80") || h.startsWith("::ffff")
+    val p = h.split('.').map { it.toIntOrNull() ?: return false }
+    if (p.size != 4) return false
+    return p[0] == 10 || p[0] == 127 || p[0] == 0 || (p[0] == 172 && p[1] in 16..31) || (p[0] == 192 && p[1] == 168) ||
+        (p[0] == 169 && p[1] == 254) || (p[0] == 100 && p[1] in 64..127)
+}
+
+/** Streams chat completions with tool calls from any OpenAI-compatible server. */
+class LlmClient(base: OkHttpClient) {
+    // Redirects are off so an API key header is never replayed to another host.
+    private val http = base.newBuilder().followRedirects(false).connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS).build()
+
+    private fun request(e: Endpoint, path: String) = Request.Builder().url(e.url.trimEnd('/') + path).apply {
+        if (e.key.isNotEmpty()) {
+            if (e.provider.id == "anthropic" && path == "/models") {
+                header("x-api-key", e.key); header("anthropic-version", "2023-06-01")
+            } else header("Authorization", "Bearer ${e.key}")
+        }
+    }
+
+    private suspend fun <T> call(req: Request, use: suspend (Response) -> T): T = withContext(Dispatchers.IO) {
+        val c = http.newCall(req)
+        // The blocking read can't see coroutine cancellation, so a sibling aborts the socket when "stop" is pressed.
+        val watcher = launch(Dispatchers.Default) { try { awaitCancellation() } finally { c.cancel() } }
+        try {
+            c.execute().use { use(it) }
+        } catch (x: CancellationException) {
+            throw x
+        } catch (x: LlmException) {
+            throw x
+        } catch (x: IOException) {
+            ensureActive()
+            throw LlmException("تعذّر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة. (${x.message ?: x.javaClass.simpleName})")
+        } finally {
+            watcher.cancel()
+        }
+    }
+
+    suspend fun models(e: Endpoint): List<String> = call(request(e, "/models").build()) { r ->
+        if (!r.isSuccessful) throw failure(r)
+        val body = r.body!!.string()
+        val list = runCatching { JSONObject(body).getJSONArray("data").objects().mapNotNull { it.str("id") } }.getOrNull()
+            ?: throw LlmException("الخادم رد بصيغة غير متوقعة لقائمة النماذج.")
+        list.distinct().sorted()
+    }
+
+    /** Streams one assistant turn. [onDelta] receives the text and reasoning accumulated so far. */
+    suspend fun chat(e: Endpoint, system: String, history: List<Msg>, tools: JSONArray, onDelta: (String, String) -> Unit): Msg {
+        val body = JSONObject().put("model", e.model).put("stream", true).put("messages", encode(system, history, e.provider.id))
+        if (tools.length() > 0) body.put("tools", tools)
+        if (e.effort > 0) body.put("reasoning_effort", if (e.effort == 1) "medium" else "high")
+        return try {
+            send(e, body, onDelta)
+        } catch (x: LlmException) {
+            // Models without adjustable thinking reject the parameter; the request is still valid without it.
+            if (x.status != 400 || !body.has("reasoning_effort") || !Regex("reasoning|effort|think", RegexOption.IGNORE_CASE).containsMatchIn(x.message.orEmpty())) throw x
+            body.remove("reasoning_effort")
+            send(e, body, onDelta)
+        }
+    }
+
+    private suspend fun send(e: Endpoint, body: JSONObject, onDelta: (String, String) -> Unit): Msg {
+        val req = request(e, "/chat/completions").header("Accept", "text/event-stream")
+            .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        return call(req) { r ->
+            if (!r.isSuccessful) throw failure(r)
+            val acc = Accumulator()
+            val src = r.body!!.source()
+            var finished = false
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val line = src.readUtf8Line() ?: break
+                if (!line.startsWith("data:")) continue
+                val data = line.substring(5).trim()
+                if (data == "[DONE]") { finished = true; break }
+                val o = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                o.opt("error")?.takeIf { it != JSONObject.NULL }?.let { throw LlmException(errorText(o) ?: "$it") }
+                if (acc.accept(o)) finished = true
+                onDelta(acc.text.toString(), acc.reasoning.toString())
+            }
+            if (!finished) throw LlmException("انقطع الرد قبل اكتماله. أعد المحاولة.")
+            acc.result()
+        }
+    }
+
+    private fun failure(r: Response): LlmException {
+        val raw = runCatching { r.body?.string() }.getOrNull().orEmpty()
+        val detail = runCatching { errorText(JSONObject(raw)) }.getOrNull() ?: raw.take(200)
+        val lead = when (r.code) {
+            401, 403 -> "المفتاح مرفوض. راجع مفتاح API في الإعدادات."
+            402 -> "رصيد حسابك لدى المزود لا يكفي."
+            404 -> "النموذج أو الرابط غير موجود."
+            413 -> "المحادثة أكبر من حد النموذج. ابدأ محادثة جديدة."
+            429 -> "تجاوزت حد الاستخدام. انتظر قليلاً ثم أعد المحاولة."
+            in 500..599 -> "خادم المزود فيه مشكلة الآن."
+            else -> "رفض الخادم الطلب."
+        }
+        return LlmException("$lead (${r.code})" + if (detail.isBlank()) "" else "\n$detail", r.code)
+    }
+
+    private fun errorText(o: JSONObject): String? = o.optJSONObject("error")?.str("message") ?: o.str("error") ?: o.str("message")
+
+    /** Joins streamed fragments; tool-call arguments arrive split over many events. */
+    internal class Accumulator {
+        val text = StringBuilder()
+        val reasoning = StringBuilder()
+        private val calls = sortedMapOf<Int, JSONObject>()
+        private var finish: String? = null
+
+        fun accept(o: JSONObject): Boolean {
+            val c = o.optJSONArray("choices")?.optJSONObject(0) ?: return false
+            val d = c.optJSONObject("delta") ?: c.optJSONObject("message")
+            if (d != null) {
+                d.str("content")?.let(text::append)
+                (d.str("reasoning_content") ?: d.str("reasoning"))?.let(reasoning::append)
+                d.optJSONArray("tool_calls").objects().forEachIndexed { n, t ->
+                    val call = calls.getOrPut(t.optInt("index", n)) {
+                        JSONObject().put("id", "").put("type", "function").put("function", JSONObject().put("name", "").put("arguments", ""))
+                    }
+                    t.str("id")?.takeIf { it.isNotEmpty() }?.let { call.put("id", it) }
+                    // Gemini signs its calls here and rejects the next turn if the signature is missing.
+                    t.optJSONObject("extra_content")?.let { call.put("extra_content", it) }
+                    t.optJSONObject("function")?.let { f ->
+                        val g = call.getJSONObject("function")
+                        f.str("name")?.let { g.put("name", g.getString("name") + it) }
+                        f.str("arguments")?.let { g.put("arguments", g.getString("arguments") + it) }
+                    }
+                }
+            }
+            c.str("finish_reason")?.let { finish = it }
+            return finish != null
+        }
+
+        fun result(): Msg {
+            // A reply cut off by the length limit can hold half a tool call: never run those.
+            val ok = if (finish == "length") emptyList() else calls.values.filter { it.getJSONObject("function").getString("name").isNotEmpty() }
+            ok.forEachIndexed { i, c -> if (c.getString("id").isEmpty()) c.put("id", "call_${System.nanoTime()}_$i") }
+            val note = when (finish) {
+                "length" -> "توقف الرد لأنه بلغ حد الطول. اكتب «أكمل» للمتابعة."
+                "content_filter" -> "أوقف المزود هذا الرد بسبب سياسة المحتوى."
+                else -> null
+            }
+            return Msg(role = "assistant", content = text.toString(), reasoning = reasoning.toString(), toolCalls = if (ok.isEmpty()) null else JSONArray(ok), error = note)
+        }
+    }
+
+    companion object {
+        private const val BUDGET = 400_000
+
+        internal fun encode(system: String, history: List<Msg>, provider: String): JSONArray {
+            val out = JSONArray().put(JSONObject().put("role", "system").put("content", system))
+            // Newest tool results matter most: past the budget, older ones are replaced by a marker.
+            var used = 0
+            val keep = HashSet<Msg>()
+            history.asReversed().forEach { m ->
+                used += m.content.length
+                if (m.role != "tool" || used < BUDGET) keep += m
+            }
+            var i = 0
+            while (i < history.size) {
+                val m = history[i++]
+                when (m.role) {
+                    "user" -> out.put(JSONObject().put("role", "user").put("content", userContent(m)))
+                    "assistant" -> {
+                        if (m.content.isBlank() && m.toolCalls == null) continue
+                        val o = JSONObject().put("role", "assistant").put("content", m.content.ifEmpty { if (m.toolCalls != null) JSONObject.NULL else "" })
+                        if (m.toolCalls != null) o.put("tool_calls", m.toolCalls)
+                        if (provider == "deepseek" && m.toolCalls != null) o.put("reasoning_content", m.reasoning)
+                        out.put(o)
+                        // The API needs exactly one result per call, also when the user stopped the run half-way.
+                        val results = HashMap<String?, Msg>()
+                        while (i < history.size && history[i].role == "tool") history[i++].let { results[it.toolCallId] = it }
+                        m.toolCalls.objects().forEach { c ->
+                            val r = results[c.getString("id")]
+                            val text = when {
+                                r == null -> "Cancelled by the user before it ran."
+                                r in keep -> r.content
+                                else -> "[Older result removed to save space. Call the tool again if needed.]"
+                            }
+                            out.put(JSONObject().put("role", "tool").put("tool_call_id", c.getString("id")).put("content", text))
+                        }
+                    }
+                }
+            }
+            return out
+        }
+
+        private fun userContent(m: Msg): Any {
+            val text = buildString {
+                append(m.content)
+                m.attachments.filter { it.text != null }.forEach { append("\n\n<file name=\"${it.name}\">\n${it.text}\n</file>") }
+            }
+            val images = m.attachments.mapNotNull { a -> a.path?.let(::File)?.takeIf(File::exists) }
+            if (images.isEmpty()) return text
+            return JSONArray().apply {
+                if (text.isNotBlank()) put(JSONObject().put("type", "text").put("text", text))
+                images.forEach {
+                    put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64," + Base64.encodeToString(it.readBytes(), Base64.NO_WRAP))))
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,171 @@
+package com.astry.code
+
+import com.astry.code.agent.*
+import com.astry.code.data.*
+import com.astry.code.files.FsException
+import com.astry.code.files.SafFs
+import com.astry.code.llm.*
+import com.astry.code.ui.Block
+import com.astry.code.ui.inline
+import com.astry.code.ui.parseMarkdown
+import kotlinx.coroutines.*
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = android.app.Application::class)
+class CoreTest {
+    private val server = MockWebServer()
+    private val http = OkHttpClient()
+    private val llm = LlmClient(http)
+    private fun ep(effort: Int = 0) = Endpoint(PROVIDERS.last(), server.url("/v1").toString(), "k", "m", effort)
+    private fun sse(vararg l: String) = MockResponse().setHeader("Content-Type", "text/event-stream").setBody(l.joinToString("") { "data: $it\n\n" })
+    private fun text(s: String) = sse("""{"choices":[{"delta":{"content":"$s"}}]}""", """{"choices":[{"delta":{},"finish_reason":"stop"}]}""", "[DONE]")
+    private fun call(name: String, args: String, id: String = "c1") = sse(
+        JSONObject().put("choices", JSONArray().put(JSONObject().put("delta", JSONObject().put("tool_calls", JSONArray().put(JSONObject().put("index", 0).put("id", id).put("function", JSONObject().put("name", name).put("arguments", args.take(5)))))))).toString(),
+        JSONObject().put("choices", JSONArray().put(JSONObject().put("delta", JSONObject().put("tool_calls", JSONArray().put(JSONObject().put("index", 0).put("function", JSONObject().put("arguments", args.drop(5)))))))).toString(),
+        """{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""", "[DONE]",
+    )
+    private val db by lazy { Db(RuntimeEnvironment.getApplication()) }
+
+    @After fun close() { server.shutdown(); db.close() }
+
+    @Test fun streamsTextAndSendsKey() = runBlocking {
+        server.enqueue(sse("""{"choices":[{"delta":{"content":"مر"}}]}""", """{"choices":[{"delta":{"content":"حبا"}}]}""", """{"choices":[{"delta":{},"finish_reason":"stop"}]}""", "[DONE]"))
+        val seen = ArrayList<String>()
+        assertEquals("مرحبا", llm.chat(ep(), "s", listOf(Msg(role = "user", content = "hi")), JSONArray()) { t, _ -> seen += t }.content)
+        assertEquals("مر", seen.first())
+        assertEquals("Bearer k", server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test fun cutStreamIsAnError() = runBlocking {
+        server.enqueue(sse("""{"choices":[{"delta":{"content":"half"}}]}"""))
+        val e = runCatching { llm.chat(ep(), "s", emptyList(), JSONArray()) { _, _ -> } }.exceptionOrNull()
+        assertTrue("$e", e is LlmException)
+    }
+
+    @Test fun retriesWithoutEffortWhenModelRejectsIt() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"Unsupported parameter: reasoning_effort"}}"""))
+        server.enqueue(text("ok"))
+        assertEquals("ok", llm.chat(ep(2), "s", emptyList(), JSONArray()) { _, _ -> }.content)
+        assertEquals("high", JSONObject(server.takeRequest().body.readUtf8()).getString("reasoning_effort"))
+        assertFalse(JSONObject(server.takeRequest().body.readUtf8()).has("reasoning_effort"))
+    }
+
+    @Test fun badKeyIsExplained() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":{"message":"bad key"}}"""))
+        val e = runCatching { llm.models(ep()) }.exceptionOrNull()!!
+        assertTrue(e.message!!.contains("المفتاح مرفوض") && e.message!!.contains("bad key"))
+    }
+
+    @Test fun stopCancelsABlockedRequest() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        val j = launch(Dispatchers.Default) { llm.chat(ep(), "s", emptyList(), JSONArray()) { _, _ -> } }
+        server.takeRequest(5, TimeUnit.SECONDS)
+        withTimeout(3000) { j.cancelAndJoin() }
+    }
+
+    private class Ev(val allow: Boolean = true) : RunEvents {
+        val msgs = ArrayList<Msg>(); val asked = ArrayList<String>()
+        override fun onDelta(text: String, reasoning: String) = Unit
+        override suspend fun onMessage(m: Msg) { msgs += m }
+        override suspend fun approve(a: Approval): Boolean { asked += a.tool.name; return allow }
+    }
+    private fun runner() = Runner(llm, ToolRunner(SafFs(RuntimeEnvironment.getApplication().contentResolver, { emptyList() }, {}), db, http), { BUILT_IN_AGENTS }) { "sys" }
+    private fun agent(id: String) = BUILT_IN_AGENTS.first { it.id == id }
+
+    @Test fun toolLoopRunsToolAndFeedsResultBack() = runBlocking {
+        server.enqueue(call("save_memory", """{"fact":"likes tea"}""")); server.enqueue(text("done"))
+        val ev = Ev()
+        assertEquals("done", runner().run(agent("hermes"), ep(), listOf(Msg(role = "user", content = "x")), ev).content)
+        assertEquals(listOf("save_memory"), ev.asked)
+        assertEquals("likes tea", db.memories().single().text)
+        server.takeRequest()
+        val m = JSONObject(server.takeRequest().body.readUtf8()).getJSONArray("messages")
+        assertEquals("tool", m.getJSONObject(m.length() - 1).getString("role"))
+        assertEquals("c1", m.getJSONObject(m.length() - 1).getString("tool_call_id"))
+    }
+
+    @Test fun declinedToolDoesNotRun() = runBlocking {
+        server.enqueue(call("save_memory", """{"fact":"nope"}""")); server.enqueue(text("ok"))
+        runner().run(agent("hermes"), ep(), emptyList(), Ev(false))
+        assertTrue(db.memories().isEmpty())
+    }
+
+    @Test fun readOnlyAgentCannotWriteEvenIfModelTries() = runBlocking {
+        server.enqueue(call("delete_file", """{"path":"/a/b"}""")); server.enqueue(text("ok"))
+        val ev = Ev()
+        runner().run(agent("explore"), ep(), emptyList(), ev)
+        assertTrue(ev.asked.isEmpty())
+        assertTrue(ev.msgs.first { it.role == "tool" }.content.contains("not available"))
+    }
+
+    @Test fun delegatesToAnotherAgent() = runBlocking {
+        server.enqueue(call("ask_agent", """{"agent":"explore","task":"look"}""")); server.enqueue(text("found it")); server.enqueue(text("final"))
+        val ev = Ev()
+        assertEquals("final", runner().run(agent("morphy"), ep(), emptyList(), ev).content)
+        assertEquals("found it", ev.msgs.first { it.role == "tool" }.content)
+    }
+
+    @Test fun interruptedToolCallStillGetsAResult() {
+        val calls = JSONArray().put(JSONObject().put("id", "a").put("function", JSONObject().put("name", "x"))).put(JSONObject().put("id", "b").put("function", JSONObject().put("name", "x")))
+        val out = LlmClient.encode("s", listOf(Msg(role = "assistant", toolCalls = calls), Msg(role = "tool", content = "A", toolCallId = "a"), Msg(role = "user", content = "go")), "openai")
+        assertEquals(listOf("system", "assistant", "tool", "tool", "user"), (0 until out.length()).map { out.getJSONObject(it).getString("role") })
+    }
+
+    @Test fun databaseRoundTrip() {
+        val c = db.newChat("t", "morphy")
+        db.add(c, Msg(role = "user", content = "100% sure", attachments = listOf(Attachment("a.txt", text = "x"))))
+        val a = db.add(c, Msg(role = "assistant", content = "yes", reasoning = "r", toolCalls = JSONArray().put(JSONObject().put("id", "1"))))
+        assertEquals("a.txt", db.messages(c)[0].attachments.single().name)
+        assertEquals("1", db.messages(c)[1].toolCalls!!.getJSONObject(0).getString("id"))
+        assertEquals(1, db.chats("100%").size); assertEquals(0, db.chats("100_").size)
+        db.deleteFrom(c, a.id); assertEquals(1, db.messages(c).size)
+        db.deleteChat(c); assertEquals(0, db.messages(c).size)
+    }
+
+    @Test fun editNeedsAUniqueMatch() {
+        assertEquals("a X c", ToolRunner.applyEdit("a b c", "b", "X", false))
+        assertThrows(IllegalArgumentException::class.java) { ToolRunner.applyEdit("b b", "b", "X", false) }
+        assertThrows(IllegalArgumentException::class.java) { ToolRunner.applyEdit("a", "z", "X", false) }
+        assertEquals("X X", ToolRunner.applyEdit("b b", "b", "X", true))
+    }
+
+    @Test fun globsNamesAndText() {
+        assertTrue(SafFs.globRegex("src/**/*.kt").matches("src/a/b/C.kt")); assertTrue(SafFs.globRegex("src/**/*.kt").matches("src/C.kt"))
+        assertFalse(SafFs.globRegex("*.kt").matches("a/C.kt")); assertTrue(SafFs.globRegex("*.{x").matches("a.{x"))
+        assertThrows(FsException::class.java) { SafFs.checkName("a/b") }
+        assertNull(SafFs.decode(byteArrayOf(0x50, 0, 1))); assertNull(SafFs.decode(byteArrayOf(0xFF.toByte(), 0xFE.toByte()))); assertEquals("سلام", SafFs.decode("سلام".toByteArray()))
+    }
+
+    @Test fun plainHttpOnlyOnPrivateNetworks() {
+        listOf("http://192.168.1.5:8642/v1", "http://localhost/v1", "http://10.0.2.2:1/v1", "https://a.com/v1").forEach { assertNull(it, checkUrl(it)) }
+        listOf("http://a.com/v1", "http://172.32.0.1/v1", "nope").forEach { assertNotNull(it, checkUrl(it)) }
+        listOf("127.0.0.1", "169.254.169.254", "::1", "fd00::1").forEach { assertTrue(it, isPrivateHost(it)) }
+        assertFalse(isPrivateHost("8.8.8.8")); assertFalse(isPrivateHost("1.2.3.example"))
+    }
+
+    @Test fun markdown() {
+        val b = parseMarkdown("# T\n\nhello **w**\n- a\n  - b\n1. c\n\n| x | y |\n|---|---|\n| 1 | 2 |\n\n```kt\nval a = 1\n")
+        assertEquals(listOf("Head", "Para", "Item", "Item", "Item", "Table", "Code"), b.map { it.javaClass.simpleName })
+        assertEquals("val a = 1\n", (b.last() as Block.Code).code)
+        assertEquals("w and code", inline("**w** and `code`").text)
+        assertEquals("2 * 3 * 4 snake_case_name", inline("2 * 3 * 4 snake_case_name").text)
+    }
+
+    @Test fun sixteenDistinctAgents() {
+        assertEquals(16, BUILT_IN_AGENTS.map { it.id }.toSet().size)
+        BUILT_IN_AGENTS.forEach { assertTrue(it.id, ALL_TOOLS.containsAll(it.tools)) }
+    }
+}

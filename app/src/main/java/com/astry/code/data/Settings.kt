@@ -1,0 +1,65 @@
+package com.astry.code.data
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** Encrypts API keys with an AES key that never leaves the Android Keystore. */
+open class Vault {
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(
+                KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build(),
+            )
+            generateKey()
+        }
+    }
+
+    open fun seal(s: String): String {
+        val c = Cipher.getInstance(T).apply { init(Cipher.ENCRYPT_MODE, key()) }
+        return Base64.encodeToString(c.iv + c.doFinal(s.toByteArray()), Base64.NO_WRAP)
+    }
+
+    /** Null when the value can't be decrypted (for example after the Keystore was reset). */
+    open fun open(s: String): String? = runCatching {
+        val b = Base64.decode(s, Base64.NO_WRAP)
+        val c = Cipher.getInstance(T).apply { init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, b, 0, 12)) }
+        String(c.doFinal(b, 12, b.size - 12))
+    }.getOrNull()
+
+    private companion object { const val ALIAS = "astry_api_keys"; const val T = "AES/GCM/NoPadding" }
+}
+
+class Settings(ctx: Context, private val vault: Vault = Vault()) {
+    private val p = ctx.getSharedPreferences("astry", Context.MODE_PRIVATE)
+    private fun s(k: String, d: String = "") = p.getString(k, d) ?: d
+    private fun put(k: String, v: String) = p.edit().putString(k, v).apply()
+
+    var providerId get() = s("provider", "opencode"); set(v) = put("provider", v)
+    var customUrl get() = s("customUrl"); set(v) = put("customUrl", v)
+    var userName get() = s("userName"); set(v) = put("userName", v)
+    var instructions get() = s("instructions"); set(v) = put("instructions", v)
+    /** 0 = provider default, 1 = medium, 2 = high. */
+    var effort get() = p.getInt("effort", 0); set(v) = p.edit().putInt("effort", v).apply()
+    /** When on, the assistant edits files and opens web pages without asking. Deleting always asks. */
+    var autonomous get() = p.getBoolean("autonomous", false); set(v) = p.edit().putBoolean("autonomous", v).apply()
+
+    fun model(provider: String) = s("model_$provider")
+    fun setModel(provider: String, m: String) = put("model_$provider", m)
+    fun key(provider: String): String = s("key_$provider").let { if (it.isEmpty()) "" else vault.open(it).orEmpty() }
+    fun setKey(provider: String, k: String) = put("key_$provider", if (k.isEmpty()) "" else vault.seal(k))
+
+    var roots: List<String>
+        get() = s("roots").split('\n').filter { it.isNotEmpty() }
+        set(v) = put("roots", v.joinToString("\n"))
+}
