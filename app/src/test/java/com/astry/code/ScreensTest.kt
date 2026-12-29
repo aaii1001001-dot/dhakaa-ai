@@ -22,6 +22,11 @@ class ScreensTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
     private val vm get() = androidx.lifecycle.ViewModelProvider(rule.activity)[AppVm::class.java]
 
+    /** The application object, and so its stored provider, outlives a single test. */
+    @org.junit.After fun forget() {
+        org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("astry", 0).edit().clear().commit()
+    }
+
     // Robolectric's main looper only runs when asked, and replies arrive from background threads.
     private fun await(ok: () -> Boolean) {
         val end = System.nanoTime() + 15_000_000_000
@@ -67,8 +72,8 @@ class ScreensTest {
     @Test fun sendingWithoutAKeyAsksForOne() {
         rule.onNodeWithContentDescription("اكتب رسالتك").performTextInput("مرحبا")
         rule.onNodeWithContentDescription("إرسال").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithText("حفظ واتصال").assertExists()
+        await { vm.providerSheet }
+        await { rule.onAllNodesWithText("حفظ واتصال").fetchSemanticsNodes().isNotEmpty() }
         assert(vm.messages.isEmpty() && vm.input == "مرحبا")
         shot("8_provider")
     }
