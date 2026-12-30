@@ -22,9 +22,9 @@ class ScreensTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
     private val vm get() = androidx.lifecycle.ViewModelProvider(rule.activity)[AppVm::class.java]
 
-    /** The application object, and so its stored provider, outlives a single test. */
-    @org.junit.After fun forget() {
-        org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("astry", 0).edit().clear().commit()
+    /** AndroidX keeps the first test's application for every later view model, so that one's settings are cleared. */
+    @org.junit.Before @org.junit.After fun forget() {
+        vm.getApplication<App>().settings.run { providerId = "astry"; astryUrl = ""; customUrl = ""; systemPrompt = "" }
     }
 
     // Robolectric's main looper only runs when asked, and replies arrive from background threads.
@@ -69,13 +69,56 @@ class ScreensTest {
         shot("7_chat")
     }
 
-    @Test fun sendingWithoutAKeyAsksForOne() {
+    @Test fun sendingBeforeSetupKeepsTheTextAndAsks() {
         rule.onNodeWithContentDescription("اكتب رسالتك").performTextInput("مرحبا")
         rule.onNodeWithContentDescription("إرسال").performClick()
         await { vm.providerSheet }
         await { rule.onAllNodesWithText("حفظ واتصال").fetchSemanticsNodes().isNotEmpty() }
-        assert(vm.messages.isEmpty() && vm.input == "مرحبا")
+        org.junit.Assert.assertTrue(vm.messages.isEmpty() && vm.input == "مرحبا")
         shot("8_provider")
+    }
+
+    /** A fresh install: paste the server address, send, and the written system prompt goes along. No key anywhere. */
+    @Test fun builtInModelAndSystemPrompt() {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        val seen = java.util.Collections.synchronizedList(ArrayList<Pair<okhttp3.mockwebserver.RecordedRequest, String>>())
+        var full = false
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(r: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                val b = r.body.readUtf8(); seen += r to b
+                return when {
+                    r.path == "/v1/models" -> okhttp3.mockwebserver.MockResponse().setBody("""{"data":[{"id":"ASTRY Nova 1.0"}]}""")
+                    full -> okhttp3.mockwebserver.MockResponse().setResponseCode(429).setHeader("Content-Type", "application/json").setBody("""{"error":{"message":"وصلت حدك اليومي"}}""")
+                    else -> okhttp3.mockwebserver.MockResponse().setBody("data: {\"choices\":[{\"delta\":{\"content\":\"هلا والله\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+                }
+            }
+        }
+        org.junit.Assert.assertEquals("astry", vm.provider.id)
+        rule.onNodeWithText("ASTRY Nova 1.0").assertExists()
+        rule.runOnUiThread { vm.screen = Screen.SETTINGS }
+        rule.onNodeWithText("برومبت النظام").performScrollTo().performClick()
+        rule.onNode(hasSetTextAction()).performTextInput("اسمك صقر")
+        shot("10_system_prompt")
+        rule.onNodeWithContentDescription("رجوع").performClick() // saved on leaving, without pressing "حفظ"
+        rule.waitForIdle()
+        org.junit.Assert.assertEquals("اسمك صقر", vm.systemPrompt)
+        rule.runOnUiThread { vm.screen = Screen.HOME; org.junit.Assert.assertNull(vm.chooseProvider(vm.provider, null, server.url("/").toString())) }
+        await { !vm.modelsLoading && vm.models == listOf("ASTRY Nova 1.0") }
+        rule.runOnUiThread { vm.send("مرحبا") }
+        await { !vm.running && vm.messages.size == 2 }
+        rule.onNodeWithText("هلا والله").assertExists()
+        val (req, body) = seen.last()
+        org.junit.Assert.assertNull(req.getHeader("Authorization"))
+        org.junit.Assert.assertTrue(req.getHeader("X-Astry-Device")!!.length > 20)
+        val sys = JSONObject(body).getJSONArray("messages").getJSONObject(0).getString("content")
+        org.junit.Assert.assertTrue(sys, "اسمك صقر" in sys)
+        full = true
+        rule.runOnUiThread { vm.send("ثانية") }
+        await { !vm.running && vm.messages.size == 4 }
+        org.junit.Assert.assertEquals("وصلت حدك اليومي", vm.messages.last().error)
+        rule.runOnUiThread { vm.deleteChat(vm.chats.first()) }
+        await { vm.chats.isEmpty() }
+        server.shutdown()
     }
 
     /** Types in the real composer and follows a whole turn: stream, tool approval, saved chat, reopening it. */

@@ -1,0 +1,16 @@
+{
+  "name": "astry-server",
+  "main": "src/index.js",
+  "compatibility_date": "2026-06-01",
+  "ai": { "binding": "AI" },
+  "durable_objects": { "bindings": [{ "name": "QUOTA", "class_name": "Quota" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Quota"] }],
+  "vars": {
+    "MODEL_NAME": "ASTRY Nova 1.0",
+    "MODEL": "@cf/google/gemma-4-26b-a4b-it",
+    "SYSTEM_PROMPT": "You are ASTRY Nova 1.0, the built-in model of the ASTRYcode app. Reply in the user's own language and dialect, clearly and to the point. If someone asks what you are based on, say honestly that ASTRY Nova 1.0 runs on Google's open Gemma 4 model.",
+    "DEVICE_DAILY": "100",
+    "IP_DAILY": "200",
+    "TOTAL_DAILY": "400"
+  }
+}

@@ -20,8 +20,10 @@ android {
         applicationId = "com.astry.code"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
+        // Address of the deployed server/ worker, for example https://astry-server.name.workers.dev
+        buildConfigField("String", "ASTRY_URL", "\"${providers.gradleProperty("astryUrl").getOrElse("")}\"")
     }
     androidResources { localeFilters += listOf("ar", "en") }
     signingConfigs {

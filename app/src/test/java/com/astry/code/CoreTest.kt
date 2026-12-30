@@ -156,6 +156,12 @@ class CoreTest {
         assertFalse(isPrivateHost("8.8.8.8")); assertFalse(isPrivateHost("1.2.3.example"))
     }
 
+    @Test fun astryAddressInAnyForm() {
+        val full = "https://a.b.workers.dev/v1"
+        listOf("a.b.workers.dev", " https://a.b.workers.dev/ ", full, "$full/").forEach { assertEquals(full, com.astry.code.llm.astryUrl(it)) }
+        assertEquals("", com.astry.code.llm.astryUrl(" "))
+    }
+
     @Test fun markdown() {
         val b = parseMarkdown("# T\n\nhello **w**\n- a\n  - b\n1. c\n\n| x | y |\n|---|---|\n| 1 | 2 |\n\n```kt\nval a = 1\n")
         assertEquals(listOf("Head", "Para", "Item", "Item", "Item", "Table", "Code"), b.map { it.javaClass.simpleName })

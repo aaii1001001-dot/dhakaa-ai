@@ -1,0 +1,22 @@
+{
+  "name": "astry-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "test": "node --test test/server.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "SYSTEM_PROMPT": { "description": "شخصية النموذج وتعليماته لكل المستخدمين." },
+      "MODEL": { "description": "النموذج الفعلي من Workers AI. اتركه كما هو إذا كنت على الخطة المجانية." },
+      "DEVICE_DAILY": { "description": "عدد الطلبات اليومي لكل جهاز." },
+      "IP_DAILY": { "description": "عدد الطلبات اليومي لكل شبكة." },
+      "TOTAL_DAILY": { "description": "عدد الطلبات اليومي لكل المستخدمين معاً." }
+    }
+  }
+}

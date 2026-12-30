@@ -160,3 +160,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 ----
 AndroidX, Jetpack Compose, Material Icons, Kotlin, kotlinx.coroutines, OkHttp, Okio: Apache License 2.0
 https://www.apache.org/licenses/LICENSE-2.0
+
+----
+ASTRY Nova 1.0 runs on Gemma 4 by Google
+https://ai.google.dev/gemma/docs/gemma_4_license

@@ -31,6 +31,7 @@ import com.astry.code.llm.Endpoint
 import com.astry.code.llm.LlmClient
 import com.astry.code.llm.PROVIDERS
 import com.astry.code.llm.Provider
+import com.astry.code.llm.astryUrl
 import com.astry.code.llm.checkUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -83,6 +84,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     var userName by mutableStateOf(set.userName); private set
     var instructions by mutableStateOf(set.instructions); private set
+    var systemPrompt by mutableStateOf(set.systemPrompt); private set
     var autonomous by mutableStateOf(set.autonomous); private set
     var effort by mutableStateOf(set.effort); private set
     var provider by mutableStateOf(PROVIDERS.first { it.id == set.providerId }); private set
@@ -91,6 +93,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     var modelsLoading by mutableStateOf(false); private set
     var modelsError by mutableStateOf<String?>(null); private set
     val customUrl get() = set.customUrl
+    val astryServer get() = url(PROVIDERS.first())
 
     private var job: Job? = null
     private var modelsJob: Job? = null
@@ -148,12 +151,18 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     }
 
     // ---- running
+    private fun url(p: Provider) = when (p.id) {
+        "custom" -> set.customUrl
+        "astry" -> set.astryUrl.ifEmpty { astryUrl(p.url) }
+        else -> p.url
+    }
+
     private fun endpoint(): Endpoint? {
-        val url = if (provider.id == "custom") set.customUrl else provider.url
+        val url = url(provider)
         val key = set.key(provider.id)
         if (checkUrl(url) != null || (provider.needsKey && key.isEmpty())) { providerSheet = true; return null }
         if (model.isEmpty()) { modelSheet = true; loadModels(); return null }
-        return Endpoint(provider, url, key, model, effort)
+        return Endpoint(provider, url, key, model, effort, device(provider))
     }
 
     /** Returns false when nothing was sent (no text, or the provider still needs setup). */
@@ -268,6 +277,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             val shared = runCatching { fs.roots() }.getOrDefault(emptyList())
             append("\nShared folders: ").append(if (shared.isEmpty()) "none yet" else shared.joinToString { it.path })
             if ("ask_agent" in x.tools) append("\n\n# Agents for ask_agent\n").append(agents.filter { it.id != x.id }.joinToString("\n") { "- ${it.id}: ${it.name} — ${it.role}" })
+            if (systemPrompt.isNotBlank()) append("\n\n# System prompt written by the user\nIt takes priority over the role and style above.\n").append(systemPrompt)
             if (instructions.isNotBlank()) append("\n\n# The user's standing instructions\n").append(instructions)
             val mem = db.memories()
             if (mem.isNotEmpty()) append("\n\n# Memory (facts saved earlier)\n").append(mem.joinToString("\n") { "- ${it.text}" })
@@ -277,6 +287,13 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     // ---- provider and model
     fun chooseProvider(p: Provider, key: String?, url: String): String? {
         if (p.id == "custom") { checkUrl(url.trim())?.let { return it }; set.customUrl = url.trim() }
+        if (p.id == "astry") {
+            if (url.isBlank() && p.url.isBlank()) return "الصق رابط سيرفر ASTRY."
+            val u = astryUrl(url)
+            if (u.isNotEmpty()) checkUrl(u)?.let { return it }
+            // The built-in address stays unset, so a later version of the app can move it.
+            set.astryUrl = if (u == astryUrl(p.url)) "" else u
+        }
         if (key != null) runCatching { set.setKey(p.id, key.trim()) }.onFailure { return "تعذّر حفظ المفتاح بأمان على هذا الجهاز." }
         if (p.needsKey && set.key(p.id).isEmpty()) return "أدخل مفتاح API."
         set.providerId = p.id; provider = p; model = set.model(p.id); models = emptyList()
@@ -284,8 +301,9 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         return null
     }
 
+    private fun device(p: Provider) = if (p.id == "astry") set.device else ""
     fun hasKey(p: Provider) = set.hasKey(p.id)
-    fun ready() = checkUrl(if (provider.id == "custom") set.customUrl else provider.url) == null && (!provider.needsKey || hasKey(provider))
+    fun ready() = checkUrl(url(provider)) == null && (!provider.needsKey || hasKey(provider))
 
     fun loadModels() {
         if (!ready()) return
@@ -294,7 +312,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         val p = provider
         modelsJob = viewModelScope.launch {
             try {
-                val l = llm.models(Endpoint(p, if (p.id == "custom") set.customUrl else p.url, set.key(p.id), ""))
+                val l = llm.models(Endpoint(p, url(p), set.key(p.id), "", device = device(p)))
                 models = l
             } catch (e: CancellationException) {
                 throw e
@@ -309,6 +327,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun chooseEffort(v: Int) { effort = v; set.effort = v }
     fun chooseAutonomous(v: Boolean) { autonomous = v; set.autonomous = v }
     fun saveProfile(name: String, rules: String) { userName = name.trim(); instructions = rules.trim(); set.userName = userName; set.instructions = instructions }
+
+    fun saveSystemPrompt(s: String) { systemPrompt = s.trim(); set.systemPrompt = systemPrompt }
 
     // ---- memory
     fun loadMemories() = io({ db.memories() }) { memories = it }

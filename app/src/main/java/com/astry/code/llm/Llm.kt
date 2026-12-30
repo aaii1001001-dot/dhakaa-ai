@@ -1,6 +1,7 @@
 package com.astry.code.llm
 
 import android.util.Base64
+import com.astry.code.BuildConfig
 import com.astry.code.data.Msg
 import com.astry.code.data.objects
 import com.astry.code.data.str
@@ -25,7 +26,11 @@ import java.util.concurrent.TimeUnit
 
 data class Provider(val id: String, val name: String, val url: String, val keyUrl: String = "", val needsKey: Boolean = true)
 
+/** The built-in model, served by the worker in `server/`. */
+const val ASTRY_MODEL = "ASTRY Nova 1.0"
+
 val PROVIDERS = listOf(
+    Provider("astry", ASTRY_MODEL, BuildConfig.ASTRY_URL, needsKey = false),
     Provider("opencode", "OpenCode Zen", "https://opencode.ai/zen/v1", "https://opencode.ai/auth"),
     Provider("nous", "Nous (Hermes)", "https://inference-api.nousresearch.com/v1", "https://portal.nousresearch.com"),
     Provider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "https://openrouter.ai/keys"),
@@ -38,9 +43,17 @@ val PROVIDERS = listOf(
 )
 
 /** Where a request goes. */
-data class Endpoint(val provider: Provider, val url: String, val key: String, val model: String, val effort: Int = 0)
+data class Endpoint(val provider: Provider, val url: String, val key: String, val model: String, val effort: Int = 0, val device: String = "")
 
 class LlmException(message: String, val status: Int = 0) : IOException(message)
+
+/** Accepts the server address as Cloudflare shows it: with or without the scheme and the /v1 path. */
+fun astryUrl(s: String): String {
+    val t = s.trim().trimEnd('/')
+    if (t.isEmpty()) return ""
+    val u = if ("://" in t) t else "https://$t"
+    return if (u.endsWith("/v1")) u else "$u/v1"
+}
 
 /** Returns an Arabic explanation when [url] can't be used. Plain http is only for the user's own network. */
 fun checkUrl(url: String): String? {
@@ -64,6 +77,8 @@ class LlmClient(base: OkHttpClient) {
         .readTimeout(180, TimeUnit.SECONDS).build()
 
     private fun request(e: Endpoint, path: String) = Request.Builder().url(e.url.trimEnd('/') + path).apply {
+        // A random id made by this app, used by the ASTRY server only to count its daily free requests.
+        if (e.provider.id == "astry" && e.device.isNotEmpty()) header("X-Astry-Device", e.device)
         if (e.key.isNotEmpty()) {
             if (e.provider.id == "anthropic" && path == "/models") {
                 header("x-api-key", e.key); header("anthropic-version", "2023-06-01")
@@ -90,7 +105,7 @@ class LlmClient(base: OkHttpClient) {
     }
 
     suspend fun models(e: Endpoint): List<String> = call(request(e, "/models").build()) { r ->
-        if (!r.isSuccessful) throw failure(r)
+        if (!r.isSuccessful) throw failure(r, e)
         val body = r.body!!.string()
         val list = runCatching { JSONObject(body).getJSONArray("data").objects().mapNotNull { it.str("id") } }.getOrNull()
             ?: throw LlmException("الخادم رد بصيغة غير متوقعة لقائمة النماذج.")
@@ -116,7 +131,7 @@ class LlmClient(base: OkHttpClient) {
         val req = request(e, "/chat/completions").header("Accept", "text/event-stream")
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         return call(req) { r ->
-            if (!r.isSuccessful) throw failure(r)
+            if (!r.isSuccessful) throw failure(r, e)
             val acc = Accumulator()
             val src = r.body!!.source()
             var finished = false
@@ -136,9 +151,11 @@ class LlmClient(base: OkHttpClient) {
         }
     }
 
-    private fun failure(r: Response): LlmException {
+    private fun failure(r: Response, e: Endpoint): LlmException {
         val raw = runCatching { r.body?.string() }.getOrNull().orEmpty()
         val detail = runCatching { errorText(JSONObject(raw)) }.getOrNull() ?: raw.take(200)
+        // The ASTRY server already explains itself in Arabic, and it has no key to blame.
+        if (e.provider.id == "astry" && detail.isNotBlank() && r.header("Content-Type").orEmpty().contains("json")) return LlmException(detail, r.code)
         val lead = when (r.code) {
             401, 403 -> "المفتاح مرفوض. راجع مفتاح API في الإعدادات."
             402 -> "رصيد حسابك لدى المزود لا يكفي."
@@ -199,15 +216,18 @@ class LlmClient(base: OkHttpClient) {
 
     companion object {
         private const val BUDGET = 400_000
+        /** The ASTRY server refuses requests over 200,000 characters. */
+        private const val ASTRY_BUDGET = 120_000
 
         internal fun encode(system: String, history: List<Msg>, provider: String): JSONArray {
             val out = JSONArray().put(JSONObject().put("role", "system").put("content", system))
             // Newest tool results matter most: past the budget, older ones are replaced by a marker.
             var used = 0
+            val budget = if (provider == "astry") ASTRY_BUDGET else BUDGET
             val keep = HashSet<Msg>()
             history.asReversed().forEach { m ->
                 used += m.content.length
-                if (m.role != "tool" || used < BUDGET) keep += m
+                if (m.role != "tool" || used < budget) keep += m
             }
             var i = 0
             while (i < history.size) {

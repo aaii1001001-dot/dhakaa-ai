@@ -45,8 +45,12 @@ class Settings(ctx: Context, private val vault: Vault = Vault()) {
     private fun s(k: String, d: String = "") = p.getString(k, d) ?: d
     private fun put(k: String, v: String) = p.edit().putString(k, v).apply()
 
-    var providerId get() = s("provider", "opencode"); set(v) = put("provider", v)
+    var providerId get() = s("provider", "astry"); set(v) = put("provider", v)
     var customUrl get() = s("customUrl"); set(v) = put("customUrl", v)
+    /** Overrides the server address the app was built with. */
+    var astryUrl get() = s("astryUrl"); set(v) = put("astryUrl", v)
+    val device: String get() = s("device").ifEmpty { java.util.UUID.randomUUID().toString().also { put("device", it) } }
+    var systemPrompt get() = s("systemPrompt"); set(v) = put("systemPrompt", v)
     var userName get() = s("userName"); set(v) = put("userName", v)
     var instructions get() = s("instructions"); set(v) = put("instructions", v)
     /** 0 = provider default, 1 = medium, 2 = high. */
@@ -54,7 +58,7 @@ class Settings(ctx: Context, private val vault: Vault = Vault()) {
     /** When on, the assistant edits files and opens web pages without asking. Deleting always asks. */
     var autonomous get() = p.getBoolean("autonomous", false); set(v) = p.edit().putBoolean("autonomous", v).apply()
 
-    fun model(provider: String) = s("model_$provider")
+    fun model(provider: String) = s("model_$provider", if (provider == "astry") com.astry.code.llm.ASTRY_MODEL else "")
     fun setModel(provider: String, m: String) = put("model_$provider", m)
     fun key(provider: String): String = s("key_$provider").let { if (it.isEmpty()) "" else vault.open(it).orEmpty() }
     fun hasKey(provider: String) = s("key_$provider").isNotEmpty()

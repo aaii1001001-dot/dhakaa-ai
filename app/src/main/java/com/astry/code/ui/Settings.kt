@@ -77,7 +77,7 @@ private fun Sheet(title: String, onClose: () -> Unit, content: @Composable Colum
 fun ModelSheet(vm: AppVm) = Sheet("اختر النموذج", { vm.modelSheet = false }) {
     var q by remember { mutableStateOf("") }
     Group {
-        RowItem(vm.provider.name, if (vm.ready()) "اضغط لتغيير المزود أو المفتاح" else "أضف مفتاح API للبدء", Icons.Outlined.Cloud, trailing = { Icon(Icons.Rounded.UnfoldMore, null, tint = Dim) }) { vm.modelSheet = false; vm.providerSheet = true }
+        RowItem(vm.provider.name, if (vm.ready()) "اضغط لتغيير المزود أو المفتاح" else if (vm.provider.needsKey) "أضف مفتاح API للبدء" else "أضف رابط السيرفر للبدء", Icons.Outlined.Cloud, trailing = { Icon(Icons.Rounded.UnfoldMore, null, tint = Dim) }) { vm.modelSheet = false; vm.providerSheet = true }
     }
     Spacer(Modifier.height(10.dp))
     Column(Modifier.fillMaxWidth().background(Card, RoundedCornerShape(20.dp)).then(if (vm.effort == 2) Modifier.border(1.dp, Ice.copy(alpha = .6f), RoundedCornerShape(20.dp)) else Modifier).padding(16.dp, 12.dp)) {
@@ -105,7 +105,7 @@ fun ProviderSheet(vm: AppVm) = Sheet("المزود", { vm.providerSheet = false 
     val ctx = LocalContext.current
     var p by remember { mutableStateOf(vm.provider) }
     var key by remember(p) { mutableStateOf("") }
-    var url by remember { mutableStateOf(vm.customUrl) }
+    var url by remember(p) { mutableStateOf(if (p.id == "astry") vm.astryServer else vm.customUrl) }
     var error by remember(p) { mutableStateOf<String?>(null) }
     val has = remember(p) { vm.hasKey(p) }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 20.dp), Arrangement.spacedBy(10.dp)) {
@@ -117,8 +117,11 @@ fun ProviderSheet(vm: AppVm) = Sheet("المزود", { vm.providerSheet = false 
             Field(url, { url = it }, "http://192.168.1.10:8642/v1", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
             Text("أي خادم متوافق مع OpenAI: خادم Hermes Agent أو Ollama أو LM Studio على جهازك. المفتاح اختياري.", color = Dim, fontSize = 13.sp)
         }
-        Field(key, { key = it }, if (has) "المفتاح محفوظ. اكتب مفتاحاً جديداً لتغييره" else "مفتاح API", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), transform = PasswordVisualTransformation())
-        Text("يُشفَّر المفتاح ويبقى في هذا الهاتف، ولا يُرسل إلا إلى ${p.name}.", color = Dim, fontSize = 13.sp)
+        if (p.id == "astry") {
+            Text("النموذج الجاهز في التطبيق. لا يحتاج مفتاحاً، وله حد يومي مجاني. تمر رسائلك عبر سيرفر ASTRY على Cloudflare.", color = Dim, fontSize = 14.sp, lineHeight = 22.sp)
+            Field(url, { url = it }, "رابط السيرفر: astry-server.xxx.workers.dev", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
+        } else Field(key, { key = it }, if (has) "المفتاح محفوظ. اكتب مفتاحاً جديداً لتغييره" else "مفتاح API", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), transform = PasswordVisualTransformation())
+        if (p.id != "astry") Text("يُشفَّر المفتاح ويبقى في هذا الهاتف، ولا يُرسل إلا إلى ${p.name}.", color = Dim, fontSize = 13.sp)
         error?.let { Text(it, color = Red, fontSize = 14.sp) }
         PillBtn("حفظ واتصال", Modifier.fillMaxWidth()) {
             error = vm.chooseProvider(p, key.ifBlank { null }, url)
@@ -143,7 +146,7 @@ fun SettingsScreen(vm: AppVm) {
     val back = { if (page.isEmpty()) vm.screen = Screen.HOME else page = "" }
     BackHandler(!vm.drawer, back)
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal = 14.dp)) {
-        TopBar(when (page) { "memory" -> "الذاكرة"; "licenses" -> "التراخيص"; else -> "الإعدادات" }, back)
+        TopBar(when (page) { "memory" -> "الذاكرة"; "system" -> "برومبت النظام"; "licenses" -> "التراخيص"; else -> "الإعدادات" }, back)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             when (page) {
                 "memory" -> {
@@ -152,6 +155,7 @@ fun SettingsScreen(vm: AppVm) {
                     if (vm.memories.isEmpty()) Text("لا يوجد شيء محفوظ. قل لوكيلك «تذكّر أن…».", Modifier.fillMaxWidth().padding(32.dp), color = Dim, textAlign = TextAlign.Center)
                     else Group { vm.memories.forEach { m -> RowItem(m.text, trailing = { RoundBtn(Icons.Outlined.Delete, "حذف", tint = Dim) { vm.deleteMemory(m) } }) } }
                 }
+                "system" -> SystemPromptPage(vm)
                 "licenses" -> {
                     val text by produceState("") { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ctx.assets.open("licenses.txt").bufferedReader().readText() } }
                     Text(text, Modifier.padding(8.dp), color = Dim, fontSize = 12.5.sp, lineHeight = 19.sp)
@@ -165,6 +169,7 @@ fun SettingsScreen(vm: AppVm) {
                     Group {
                         RowItem("النموذج", vm.model.ifEmpty { "لم تختر نموذجاً" }, Icons.Outlined.AutoAwesome) { vm.modelSheet = true; if (vm.models.isEmpty()) vm.loadModels() }
                         RowItem("المزود والمفتاح", vm.provider.name, Icons.Outlined.Key) { vm.providerSheet = true }
+                        RowItem("برومبت النظام", if (vm.systemPrompt.isEmpty()) "غير مكتوب" else vm.systemPrompt.lineSequence().first(), Icons.Outlined.Terminal) { page = "system" }
                         RowItem("الوكلاء", "${vm.agents.size} وكيلاً", Icons.Outlined.Groups) { vm.screen = Screen.AGENTS }
                         RowItem("الذاكرة", "ما يتذكره الوكلاء عنك", Icons.Outlined.Psychology) { page = "memory" }
                     }
@@ -178,6 +183,21 @@ fun SettingsScreen(vm: AppVm) {
                 }
             }
         }
+    }
+}
+
+/** Saved when leaving the page, so closing the app or pressing back never loses what was written. */
+@Composable
+private fun SystemPromptPage(vm: AppVm) {
+    var text by remember { mutableStateOf(vm.systemPrompt) }
+    DisposableEffect(Unit) { onDispose { vm.saveSystemPrompt(text) } }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) { vm.saveSystemPrompt(text) }
+    Text("يُرسل مع كل رسالة، لكل الوكلاء وكل النماذج، وله الأولوية على شخصية الوكيل وأسلوبه. اتركه فارغاً لإيقافه.", Modifier.padding(8.dp), color = Dim, fontSize = 14.sp, lineHeight = 22.sp)
+    Field(text, { text = it }, "مثال: أنت مساعد برمجي سعودي. رد بلهجتي، ابدأ بالحل مباشرة، واشرح الكود في سطرين.", single = false, minHeight = 320.dp)
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+        Text("${text.length} حرف", Modifier.weight(1f).padding(horizontal = 8.dp), color = Dim, fontSize = 13.sp)
+        if (text.isNotEmpty()) PillBtn("مسح", solid = false) { text = "" }
+        PillBtn("حفظ", enabled = text.trim() != vm.systemPrompt) { vm.saveSystemPrompt(text); vm.toast = "حُفظ برومبت النظام" }
     }
 }
 
