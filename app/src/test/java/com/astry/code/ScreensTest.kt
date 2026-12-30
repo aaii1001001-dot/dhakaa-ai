@@ -69,16 +69,21 @@ class ScreensTest {
         shot("7_chat")
     }
 
+    /** The built-in model needs no setup, so this starts from a provider whose key is missing. */
     @Test fun sendingBeforeSetupKeepsTheTextAndAsks() {
-        rule.onNodeWithContentDescription("اكتب رسالتك").performTextInput("مرحبا")
-        rule.onNodeWithContentDescription("إرسال").performClick()
-        await { vm.providerSheet }
+        val app = vm.getApplication<App>()
+        app.settings.providerId = "openai"
+        rule.runOnUiThread {
+            val fresh = AppVm(app).apply { input = "مرحبا" }
+            org.junit.Assert.assertFalse(fresh.send())
+            org.junit.Assert.assertTrue(fresh.providerSheet && fresh.messages.isEmpty() && fresh.input == "مرحبا")
+            vm.providerSheet = true
+        }
         await { rule.onAllNodesWithText("حفظ واتصال").fetchSemanticsNodes().isNotEmpty() }
-        org.junit.Assert.assertTrue(vm.messages.isEmpty() && vm.input == "مرحبا")
         shot("8_provider")
     }
 
-    /** A fresh install: paste the server address, send, and the written system prompt goes along. No key anywhere. */
+    /** Point the built-in model at another server, send, and the written system prompt goes along. No key anywhere. */
     @Test fun builtInModelAndSystemPrompt() {
         val server = okhttp3.mockwebserver.MockWebServer()
         val seen = java.util.Collections.synchronizedList(ArrayList<Pair<okhttp3.mockwebserver.RecordedRequest, String>>())

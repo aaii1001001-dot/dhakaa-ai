@@ -4,7 +4,9 @@
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/aaii1001001-dot/dhakaa-ai/tree/claude/astrycode-app/server)
 
-بعد النشر انسخ رابط السيرفر (ينتهي بـ `workers.dev`) والصقه في التطبيق: الإعدادات ← المزود والمفتاح ← ASTRY Nova 1.0.
+النسخة التي يستخدمها التطبيق الآن: `https://astry-server.astry-app.workers.dev`، والرابط محفوظ في `gradle.properties` باسم `astryUrl`.
+
+لنشر نسخة خاصة بك استخدم الزر أعلاه، ثم انسخ رابط السيرفر (ينتهي بـ `workers.dev`) والصقه في التطبيق: الإعدادات ← المزود والمفتاح ← ASTRY Nova 1.0.
 لتثبيت الرابط داخل التطبيق نفسه، ابنه مع ‎`-PastryUrl=https://...workers.dev`.
 
 ## الإعدادات
