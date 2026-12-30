@@ -202,6 +202,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     private fun start(e: Endpoint, user: Msg, before: suspend () -> Unit = {}) {
         val ag = agent
         val fresh = chatId == null
+        WorkService.start(a)
         running = true; runApproved = false; streamText = ""; streamReasoning = ""
         messages.add(user)
         val slot = messages.size - 1
@@ -246,7 +247,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             } catch (x: Exception) {
                 saveCut(chat, live, x.message ?: "حدث خطأ غير متوقع")
             } finally {
-                if (job === coroutineContext[Job]) { running = false; pending = null }
+                if (job === coroutineContext[Job]) { running = false; pending = null; WorkService.stop(a) }
                 withContext(NonCancellable + Dispatchers.IO) { refreshChats() }
             }
         }
@@ -270,7 +271,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     fun stop() {
         pending?.answer?.complete(false); pending = null
-        job?.cancel(); job = null; running = false
+        job?.cancel(); job = null; running = false; WorkService.stop(a)
     }
 
     private suspend fun ask(a: Approval): Boolean = approvalLock.withLock {

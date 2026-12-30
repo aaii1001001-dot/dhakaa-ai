@@ -171,10 +171,13 @@ class ScreensTest {
         rule.onNodeWithContentDescription("اكتب رسالتك").performTextInput("تذكر أني أحب القهوة")
         rule.onNodeWithContentDescription("إرسال").performClick()
         await { vm.pending != null }
+        val shadow = org.robolectric.Shadows.shadowOf(app)
+        org.junit.Assert.assertEquals(WorkService::class.java.name, shadow.nextStartedService.component!!.className)
         shot("9_approval")
         org.junit.Assert.assertTrue(app.db.memories().isEmpty())
         rule.onNodeWithText("وافق").performClick()
         await { !vm.running && vm.chats.firstOrNull()?.title == "عنوان ذكي" }
+        await { shadow.nextStoppedService != null }
         rule.onNodeWithText("حفظتها لك").assertExists()
         org.junit.Assert.assertEquals("يحب القهوة", app.db.memories().single().text)
         rule.runOnUiThread { vm.newChat() }

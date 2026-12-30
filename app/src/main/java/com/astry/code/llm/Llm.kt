@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -104,7 +105,7 @@ class LlmClient(base: OkHttpClient) {
             throw x
         } catch (x: IOException) {
             ensureActive()
-            throw LlmException("تعذّر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة. (${x.message ?: x.javaClass.simpleName})")
+            throw LlmException("تعذّر الاتصال بالخادم. تحقق من الإنترنت ثم أعد المحاولة. (${x.message ?: x.javaClass.simpleName})", CUT)
         } finally {
             watcher.cancel()
         }
@@ -133,10 +134,12 @@ class LlmClient(base: OkHttpClient) {
         }
     }
 
-    /** Some servers now and then close the stream in the middle of a reply. Nothing has run by then, so asking again is safe. */
+    /** The phone drops connections when it changes networks, and some servers close a stream half-way. Nothing has run by then, so asking again is safe. */
     private suspend fun send(e: Endpoint, body: JSONObject, onDelta: (String, String) -> Unit): Msg {
         repeat(2) {
             try { return sendOnce(e, body, onDelta) } catch (x: LlmException) { if (x.status != CUT) throw x }
+            onDelta("", "")
+            delay(RETRY_MS * (it + 1))
         }
         return sendOnce(e, body, onDelta)
     }
@@ -247,7 +250,9 @@ class LlmClient(base: OkHttpClient) {
 
     companion object {
         private const val BUDGET = 400_000
+        /** The connection was lost, as opposed to a refusal by the server. */
         private const val CUT = -1
+        private const val RETRY_MS = 1500L
         /** The ASTRY server refuses requests over 200,000 characters. */
         private const val ASTRY_BUDGET = 120_000
 

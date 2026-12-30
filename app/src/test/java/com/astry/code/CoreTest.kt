@@ -58,6 +58,13 @@ class CoreTest {
         assertTrue("$e", e is LlmException)
     }
 
+    @Test fun droppedConnectionIsRetried() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(text("long ".repeat(4000)).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+        server.enqueue(text("back"))
+        assertEquals("back", llm.chat(ep(), "s", emptyList(), JSONArray()) { _, _ -> }.content)
+    }
+
     @Test fun retriesWithoutEffortWhenModelRejectsIt() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"Unsupported parameter: reasoning_effort"}}"""))
         server.enqueue(text("ok"))
