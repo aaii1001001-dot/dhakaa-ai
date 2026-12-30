@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "deploy": "wrangler deploy",
-    "test": "node --test test/server.test.mjs"
+    "test": "node bench/bench.mjs --check && node --test test/server.test.mjs"
   },
   "devDependencies": {
     "esbuild": "*",

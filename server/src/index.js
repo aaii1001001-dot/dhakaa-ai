@@ -140,6 +140,8 @@ function explain(error) {
 const models = (env) => [
   { name: env.MODEL_NAME, id: env.MODEL, base: env.MODEL_BASE, cost: 1 },
   ...(env.PRO_NAME && env.PRO_MODEL ? [{ name: env.PRO_NAME, id: env.PRO_MODEL, base: env.PRO_BASE, cost: 3 }] : []),
+  // A paid model: it has daily limits of its own, so it can neither drain the free allowance nor run up a large bill.
+  ...(env.ULTRA_NAME && env.ULTRA_MODEL ? [{ name: env.ULTRA_NAME, id: env.ULTRA_MODEL, base: env.ULTRA_BASE, cost: 1, paid: true }] : []),
 ];
 
 /** Daily limits for one kind of work. The device id can be forged, which is why the other two exist as well. */
@@ -171,9 +173,12 @@ async function chat(request, env) {
   if (size > MAX_TEXT) return fail(413, "المحادثة أكبر من حد النموذج. ابدأ محادثة جديدة.");
 
   const units = model.cost * (1 + Math.floor(size / CHARS_PER_UNIT));
-  const { day, out: limits } = await limitsFor(request, "", number(env.TOTAL_DAILY, 400), number(env.IP_DAILY, 200), number(env.DEVICE_DAILY, 100));
+  const { day, out: limits } = model.paid
+    ? await limitsFor(request, "ultra:", number(env.ULTRA_DAILY, 60), number(env.ULTRA_DAILY, 60), number(env.ULTRA_DEVICE_DAILY, 30))
+    : await limitsFor(request, "", number(env.TOTAL_DAILY, 400), number(env.IP_DAILY, 200), number(env.DEVICE_DAILY, 100));
   const quota = env.QUOTA.get(env.QUOTA.idFromName("all"));
   const over = await quota.take(day, units, limits);
+  if (over && model.paid) return fail(429, `انتهى حد ${model.name} لهذا اليوم. ${RENEW}، أو اختر ${env.MODEL_NAME}.`);
   if (over) {
     const who = over === "all" ? "انتهت حصة ASTRY المجانية لهذا اليوم." : "وصلت حدك اليومي المجاني من ASTRY.";
     return fail(429, `${who} ${RENEW}، أو أضف مفتاحك الخاص من الإعدادات.`);
@@ -182,13 +187,17 @@ async function chat(request, env) {
   const think = Boolean(body.reasoning_effort);
   const input = { messages, stream: true, max_completion_tokens: MAX_OUTPUT };
   if (tools) input.tools = tools;
-  if (/gemma|glm|qwen3/i.test(model.id)) input.chat_template_kwargs = { enable_thinking: think };
+  if (/glm-5/i.test(model.id)) input.reasoning_effort = think ? "high" : "low"; // it always thinks
+  else if (/deepseek-v4/i.test(model.id)) input.reasoning_effort = think ? "high" : "none";
+  else if (/gemma|glm|qwen3/i.test(model.id)) input.chat_template_kwargs = { enable_thinking: think };
   else if (think) input.reasoning_effort = body.reasoning_effort;
+  // Prepaid credits are spent through an AI Gateway, so a paid model goes through one when it is set.
+  const route = model.paid && env.GATEWAY ? { gateway: { id: env.GATEWAY } } : {};
   try {
-    const stream = await env.AI.run(model.id, input).catch((e) => {
+    const stream = await env.AI.run(model.id, input, route).catch((e) => {
       // Anything without a known cause is usually a passing fault, so it gets a second chance.
       if (explain(e)[1] !== UNKNOWN) throw e;
-      return env.AI.run(model.id, input);
+      return env.AI.run(model.id, input, route);
     });
     return new Response(stream.pipeThrough(normalise(model.name)), { headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" } });
   } catch (e) {

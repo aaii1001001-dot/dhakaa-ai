@@ -11,14 +11,14 @@ const src = buildSync({
 const FAKE = `import { WorkerEntrypoint } from "cloudflare:workers";
 export default { fetch: () => new Response("") };
 export class AI extends WorkerEntrypoint {
-  async run(model, input) {
+  async run(model, input, options) {
     const last = JSON.stringify(input.messages.at(-1).content);
     if (last.includes("QUOTA")) throw new Error("4006: you have used up your daily free allocation of 10,000 neurons");
     if (last.includes("FLAKY") && !globalThis.tried) { globalThis.tried = true; throw new Error("something odd"); }
     if (last.includes("List only defects")) return { choices: [{ message: { content: last.includes("six stills") ? "OK" : "- Title is dark on dark" + (last.includes("GOAL") ? " (goal seen)" : "") } }] };
     if (last.includes("PAID")) throw new Error("5035: This model requires a Workers Paid plan");
     const events = last.includes("OLD") ? [{ response: "مر" }, { response: "حبا" }, { response: "", usage: {} }]
-      : [{ model, choices: [{ index: 0, delta: { content: JSON.stringify({ model, input }) } }] }, { model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }];
+      : [{ model, choices: [{ index: 0, delta: { content: JSON.stringify({ model, input, options }) } }] }, { model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }];
     const bytes = new TextEncoder().encode(events.map((e) => "data: " + JSON.stringify(e) + "\\n\\n").join("") + "data: [DONE]\\n\\n");
     // Seven bytes at a time, so lines and Arabic letters are split across chunks.
     let i = 0;
@@ -54,7 +54,7 @@ before(async () => {
       name: "server", modules: [{ type: "ESModule", path: "index.js", contents: src }], compatibilityDate: "2026-06-01",
       durableObjects: { QUOTA: { className: "Quota", useSQLite: true }, FILES: { className: "Files", useSQLite: true } },
       serviceBindings: { AI: { name: "fake", entrypoint: "AI" }, BROWSER: { name: "fake", entrypoint: "Browser" } },
-      bindings: { MODEL: "@cf/google/gemma-4-26b-a4b-it", MODEL_NAME: "ASTRY Nova 1.0", SYSTEM_PROMPT: "OWNER {name} on {base}", MODEL_BASE: "B1", PRO_NAME: "ASTRY Pro 1.0", PRO_MODEL: "@cf/openai/gpt-oss-120b", PRO_BASE: "B2", VIDEO_DEVICE_DAILY: "3", BROWSER_WAIT: "1", DEVICE_DAILY: "3", IP_DAILY: "5", TOTAL_DAILY: "16" },
+      bindings: { MODEL: "@cf/google/gemma-4-26b-a4b-it", MODEL_NAME: "ASTRY Nova 1.0", SYSTEM_PROMPT: "OWNER {name} on {base}", MODEL_BASE: "B1", PRO_NAME: "ASTRY Pro 1.0", PRO_MODEL: "@cf/openai/gpt-oss-120b", PRO_BASE: "B2", ULTRA_NAME: "ASTRY Ultra 1.0", ULTRA_MODEL: "@cf/zai-org/glm-5.3", ULTRA_BASE: "B3", ULTRA_DAILY: "2", GATEWAY: "gw", VIDEO_DEVICE_DAILY: "3", BROWSER_WAIT: "1", DEVICE_DAILY: "3", IP_DAILY: "5", TOTAL_DAILY: "16" },
     },
     { name: "fake", modules: [{ type: "ESModule", path: "fake.js", contents: FAKE }], compatibilityDate: "2026-06-01", serviceBindings: { SERVER: "server" } },
   ] }));
@@ -71,7 +71,7 @@ const text = (t) => events(t).map((e) => e.choices[0].delta.content ?? "").join(
 
 test("lists the ASTRY models only", async () => {
   const r = await mf.dispatchFetch("http://x/v1/models");
-  assert.deepEqual((await r.json()).data.map((m) => m.id), ["ASTRY Nova 1.0", "ASTRY Pro 1.0"]);
+  assert.deepEqual((await r.json()).data.map((m) => m.id), ["ASTRY Nova 1.0", "ASTRY Pro 1.0", "ASTRY Ultra 1.0"]);
 });
 
 test("streams, merges both system prompts, passes tools and thinking", async () => {
@@ -190,4 +190,17 @@ test("a model that can't see says so, and skips older pictures", async () => {
   const no = await ask("", { ...o, messages: [pic] });
   assert.equal(no.status, 400);
   assert.match((await no.json()).error.message, /ASTRY Nova 1.0/);
+});
+
+test("a paid model has its own limits, its own route and always thinks", async () => {
+  const go = (more) => ask("hi", { ip: "77.1.1.1", device: "device-ultra-1", model: "ASTRY Ultra 1.0", ...more });
+  const a = JSON.parse(text(await (await go()).text()));
+  assert.equal(a.model, "@cf/zai-org/glm-5.3");
+  assert.deepEqual(a.options, { gateway: { id: "gw" } });
+  assert.equal(a.input.reasoning_effort, "low");
+  assert.equal(a.input.chat_template_kwargs, undefined);
+  assert.equal(JSON.parse(text(await (await go({ reasoning_effort: "high" })).text())).input.reasoning_effort, "high");
+  const over = await go();
+  assert.equal(over.status, 429);
+  assert.match(await over.text(), /ASTRY Ultra 1.0/);
 });
