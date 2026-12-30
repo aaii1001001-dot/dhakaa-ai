@@ -18,11 +18,15 @@ import java.net.InetAddress
 import java.net.UnknownHostException
 
 /** How much the user is asked before a tool runs. */
-enum class Risk { READ, CHANGE, DELETE }
+enum class Risk { READ, /** Makes files on the ASTRY server only, so nothing of the user's can be lost. Not asked about. */ CLOUD, CHANGE, DELETE }
 
 class Tool(val name: String, val label: String, val risk: Risk, val description: String, val params: List<Triple<String, String, Boolean>>)
 
 val TOOLS: List<Tool> = listOf(
+    Tool("save_cloud_file", "ملف سحابي", Risk.CLOUD, "Create a file in the cloud and get its link. The user sees a card to open, download or share it. Extensions: html, css, js, json, svg, md, txt, csv. Pass id to replace the whole content of an earlier file.", listOf(Triple("name", "string", true), Triple("content", "string", true), Triple("id", "string", false))),
+    Tool("read_cloud_file", "قراءة ملف سحابي", Risk.READ, "Read the source of a cloud file you made earlier, by its id.", listOf(Triple("id", "string", true))),
+    Tool("edit_cloud_file", "تعديل ملف سحابي", Risk.CLOUD, "Replace old_text with new_text in a cloud file. Its link stays the same. old_text must match exactly once unless replace_all is true.", listOf(Triple("id", "string", true), Triple("old_text", "string", true), Triple("new_text", "string", true), Triple("replace_all", "boolean", false))),
+    Tool("make_video", "رندر فيديو", Risk.CLOUD, "Render a silent MP4 in the cloud and get its link. code is JavaScript that defines function draw(ctx, t, W, H, duration), which paints one frame on a 2D canvas for time t in seconds. Defaults: 8 seconds, 720x1280, 30 fps. Limits: 20 seconds, 1280 pixels a side, 30 fps.", listOf(Triple("name", "string", true), Triple("code", "string", true), Triple("seconds", "number", false), Triple("width", "integer", false), Triple("height", "integer", false), Triple("fps", "integer", false))),
     Tool("list_files", "عرض مجلد", Risk.READ, "List a folder. Use \"/\" to see which folders the user has shared.", listOf(Triple("path", "string", true))),
     Tool("read_file", "قراءة ملف", Risk.READ, "Read a text file. Returns numbered lines. Use offset (1-based first line) and limit for long files.", listOf(Triple("path", "string", true), Triple("offset", "integer", false), Triple("limit", "integer", false))),
     Tool("find_files", "بحث عن ملفات", Risk.READ, "Find files by name with a glob such as *.kt or src/**/*.ts.", listOf(Triple("path", "string", true), Triple("glob", "string", true))),
@@ -39,7 +43,10 @@ val TOOLS: List<Tool> = listOf(
 )
 val TOOL = TOOLS.associateBy { it.name }
 
-val READ_TOOLS = setOf("list_files", "read_file", "find_files", "search_files", "web_fetch")
+val READ_TOOLS = setOf("read_cloud_file", "list_files", "read_file", "find_files", "search_files", "web_fetch")
+val CLOUD_TOOLS = setOf("save_cloud_file", "read_cloud_file", "edit_cloud_file", "make_video")
+/** Offered only when the user turns on phone files in the settings. */
+val PHONE_TOOLS = setOf("list_files", "read_file", "find_files", "search_files", "write_file", "edit_file", "make_folder", "copy_file", "move_file", "delete_file")
 val FILE_TOOLS = TOOLS.map { it.name }.toSet() - "ask_agent"
 val ALL_TOOLS = TOOLS.map { it.name }.toSet()
 
@@ -57,7 +64,7 @@ fun toolSchemas(names: Set<String>): JSONArray = JSONArray(
     },
 )
 
-class ToolRunner(private val fs: SafFs, private val db: Db, http: OkHttpClient) {
+class ToolRunner(private val fs: SafFs, private val db: Db, http: OkHttpClient, private val cloud: Cloud? = null) {
     // Resolved addresses are checked too, so a public name can't point the assistant at the home network.
     private val web = http.newBuilder().dns(object : Dns {
         override fun lookup(hostname: String): List<InetAddress> = Dns.SYSTEM.lookup(hostname).also { l ->
@@ -75,6 +82,8 @@ class ToolRunner(private val fs: SafFs, private val db: Db, http: OkHttpClient) 
             "Error: ${e.message ?: e.javaClass.simpleName}"
         }
     }
+
+    private fun cloud() = cloud ?: throw IllegalStateException("the cloud is not available")
 
     private fun JSONObject.need(k: String): String = str(k) ?: throw IllegalArgumentException("Missing argument '$k'")
 
@@ -107,6 +116,10 @@ class ToolRunner(private val fs: SafFs, private val db: Db, http: OkHttpClient) 
             fs.write(n, new)
             "Edited ${n.path}"
         }
+        "save_cloud_file" -> cloud().save(a.need("name"), a.need("content"), a.str("id"))
+        "read_cloud_file" -> cloud().read(a.need("id")).let { if (it.length <= MAX_READ) it else it.take(MAX_READ) + "\n… ${it.length - MAX_READ} more characters" }
+        "edit_cloud_file" -> a.need("id").let { id -> cloud().save(null, applyEdit(cloud().read(id), a.need("old_text"), a.need("new_text"), a.optBoolean("replace_all")), id) }
+        "make_video" -> cloud().video(a)
         "make_folder" -> "Created ${fs.mkdirs(a.need("path")).path}"
         "copy_file", "move_file" -> {
             val src = fs.get(a.need("from"))
@@ -136,6 +149,7 @@ class ToolRunner(private val fs: SafFs, private val db: Db, http: OkHttpClient) 
 
     companion object {
         const val MAX_OUT = 40_000
+        const val MAX_READ = 90_000
 
         fun applyEdit(t: String, old: String, new: String, all: Boolean): String {
             require(old.isNotEmpty()) { "old_text is empty" }
@@ -162,6 +176,8 @@ fun describe(name: String, a: JSONObject, agents: List<Agent>): String = when (n
     "search_files" -> "${a.str("pattern")} في ${a.str("path")}"
     "find_files" -> "${a.str("glob")} في ${a.str("path")}"
     "web_fetch" -> a.str("url").orEmpty()
+    "save_cloud_file", "make_video" -> a.str("name").orEmpty()
+    "read_cloud_file", "edit_cloud_file" -> ""
     "save_memory" -> a.str("fact").orEmpty()
     "ask_agent" -> (agents.firstOrNull { it.id == a.str("agent") }?.name ?: a.str("agent").orEmpty()) + ": " + a.str("task").orEmpty().take(120)
     else -> a.str("path").orEmpty()

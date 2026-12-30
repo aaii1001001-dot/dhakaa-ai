@@ -58,6 +58,11 @@ class Settings(ctx: Context, private val vault: Vault = Vault()) {
     /** When on, the assistant edits files and opens web pages without asking. Deleting always asks. */
     var autonomous get() = p.getBoolean("autonomous", false); set(v) = p.edit().putBoolean("autonomous", v).apply()
 
+    /** When off, agents work in the cloud only and are not even told about the phone file tools. */
+    var phoneFiles get() = p.getBoolean("phoneFiles", false); set(v) = p.edit().putBoolean("phoneFiles", v).apply()
+    /** Agents saved before 1.2 don't list the cloud tools; they are given them once. */
+    var cloudAdded get() = p.getBoolean("cloudAdded", false); set(v) = p.edit().putBoolean("cloudAdded", v).apply()
+
     fun model(provider: String) = s("model_$provider", if (provider == "astry") com.astry.code.llm.ASTRY_MODEL else "")
     fun setModel(provider: String, m: String) = put("model_$provider", m)
     fun key(provider: String): String = s("key_$provider").let { if (it.isEmpty()) "" else vault.open(it).orEmpty() }

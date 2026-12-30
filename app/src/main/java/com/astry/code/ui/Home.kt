@@ -65,8 +65,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.astry.code.AppVm
 import com.astry.code.Screen
+import com.astry.code.agent.CLOUD_TOOLS
 import com.astry.code.agent.Risk
 import com.astry.code.agent.TOOL
+import com.astry.code.agent.cloudLinks
 import com.astry.code.agent.describe
 import com.astry.code.data.Attachment
 import com.astry.code.data.Chat
@@ -346,10 +348,37 @@ private fun ToolCard(vm: AppVm, call: JSONObject, result: Msg?) {
         name == "ask_agent" -> Icons.Outlined.Groups
         name == "web_fetch" -> Icons.Outlined.Public
         name == "save_memory" -> Icons.Outlined.Psychology
+        name == "make_video" -> Icons.Outlined.Movie
+        name in CLOUD_TOOLS -> Icons.Outlined.Cloud
         TOOL[name]?.risk == Risk.READ -> Icons.Outlined.Search
         else -> Icons.Outlined.Edit
     }
     Expandable(TOOL[name]?.label ?: name, describe(name, args, vm.agents) + if (result == null && vm.running) " …" else "", icon, result?.content ?: "لم تُنفذ بعد", if (failed) Red else Ink)
+    // A file edited several times gets one card, under its latest change.
+    if (!failed && result != null && (name in CLOUD_TOOLS || name == "ask_agent")) cloudLinks(result.content).filter { u -> vm.messages.none { it.id > result.id && it.role == "tool" && u.substringBeforeLast('/') in it.content } }.forEach { CloudCard(it) }
+}
+
+/** A finished file. Opening and downloading go through the browser, so the app needs no storage permission. */
+@Composable
+private fun CloudCard(url: String) {
+    val ctx = LocalContext.current
+    val name = remember(url) { android.net.Uri.decode(url.substringAfterLast('/')) }
+    val film = name.endsWith(".mp4")
+    fun view(u: String) { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(u))) } }
+    Column(Modifier.fillMaxWidth().border(1.dp, Line, RoundedCornerShape(20.dp)).background(Card, RoundedCornerShape(20.dp)).padding(14.dp), Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(44.dp).background(CardHigh, RoundedCornerShape(14.dp)), Alignment.Center) { Icon(if (film) Icons.Outlined.Movie else Icons.Outlined.Public, null, Modifier.size(22.dp), tint = Ice) }
+            Column(Modifier.weight(1f)) {
+                Text(name, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("يبقى الرابط 30 يوماً من آخر تعديل", color = Dim, fontSize = 12.5.sp)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            PillBtn(if (film) "شغّل" else "افتح", Modifier.weight(1f)) { view(url) }
+            PillBtn("تنزيل", Modifier.weight(1f), solid = false) { view("$url?download=1") }
+            RoundBtn(Icons.Rounded.Share, "مشاركة الرابط", iconSize = 20.dp) { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null)) }
+        }
+    }
 }
 
 @Composable

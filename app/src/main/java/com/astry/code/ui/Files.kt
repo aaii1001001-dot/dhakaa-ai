@@ -106,7 +106,7 @@ fun FilesScreen(vm: AppVm) {
             }
         } else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp), Arrangement.spacedBy(8.dp)) {
             PillBtn("حلّل المشروع", icon = Icons.Outlined.AutoAwesome) {
-                vm.newChat("explore"); vm.send("حلّل المشروع في ${d.path}: ما الذي يفعله، وبأي لغات وأدوات، وكيف ترتبط أجزاؤه، وما أهم الملفات والملاحظات؟")
+                vm.choosePhoneFiles(true); vm.newChat("explore"); vm.send("حلّل المشروع في ${d.path}: ما الذي يفعله، وبأي لغات وأدوات، وكيف ترتبط أجزاؤه، وما أهم الملفات والملاحظات؟")
             }
             PillBtn("ملف", icon = Icons.AutoMirrored.Outlined.NoteAdd, solid = false) { naming = Naming("ملف جديد", "notes.txt", "") { create(d, it) } }
             PillBtn("مجلد", icon = Icons.Outlined.CreateNewFolder, solid = false) { naming = Naming("مجلد جديد", "الاسم", "") { create(d, it, android.provider.DocumentsContract.Document.MIME_TYPE_DIR) } }

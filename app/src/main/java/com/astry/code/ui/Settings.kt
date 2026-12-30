@@ -118,7 +118,7 @@ fun ProviderSheet(vm: AppVm) = Sheet("المزود", { vm.providerSheet = false 
             Text("أي خادم متوافق مع OpenAI: خادم Hermes Agent أو Ollama أو LM Studio على جهازك. المفتاح اختياري.", color = Dim, fontSize = 13.sp)
         }
         if (p.id == "astry") {
-            Text("النموذج الجاهز في التطبيق. لا يحتاج مفتاحاً، وله حد يومي مجاني. تمر رسائلك عبر سيرفر ASTRY على Cloudflare.", color = Dim, fontSize = 14.sp, lineHeight = 22.sp)
+            Text("نماذج جاهزة في التطبيق: Nova للاستخدام اليومي، وPro للكود والمهام الصعبة ويستهلك الحصة أسرع 3 مرات. لا تحتاج مفتاحاً، ولها حد يومي مجاني. تمر رسائلك عبر سيرفر ASTRY على Cloudflare.", color = Dim, fontSize = 14.sp, lineHeight = 22.sp)
             Field(url, { url = it }, "رابط السيرفر: astry-server.xxx.workers.dev", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
         } else Field(key, { key = it }, if (has) "المفتاح محفوظ. اكتب مفتاحاً جديداً لتغييره" else "مفتاح API", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), transform = PasswordVisualTransformation())
         if (p.id != "astry") Text("يُشفَّر المفتاح ويبقى في هذا الهاتف، ولا يُرسل إلا إلى ${p.name}.", color = Dim, fontSize = 13.sp)
@@ -174,7 +174,10 @@ fun SettingsScreen(vm: AppVm) {
                         RowItem("الذاكرة", "ما يتذكره الوكلاء عنك", Icons.Outlined.Psychology) { page = "memory" }
                     }
                     Section("الموافقات")
-                    Group { RowItem("يشتغل وحده", "يعدّل الملفات ويفتح صفحات الويب بدون سؤالك. الحذف يحتاج موافقتك دائماً.", Icons.Outlined.Bolt, trailing = { Toggle(vm.autonomous, "يشتغل وحده", vm::chooseAutonomous) }) }
+                    Group {
+                        RowItem("ملفات الجوال", "مغلق: يعمل الوكلاء في السحابة فقط. مفتوح: يصلون أيضاً إلى المجلدات التي أضفتها في «ملفاتي».", Icons.Outlined.Folder, trailing = { Toggle(vm.phoneFiles, "ملفات الجوال", vm::choosePhoneFiles) })
+                        RowItem("يشتغل وحده", "يعدّل الملفات ويفتح صفحات الويب بدون سؤالك. الحذف يحتاج موافقتك دائماً.", Icons.Outlined.Bolt, trailing = { Toggle(vm.autonomous, "يشتغل وحده", vm::chooseAutonomous) })
+                    }
                     Section("التطبيق")
                     Group {
                         RowItem("الإصدار", BuildConfig.VERSION_NAME, Icons.Outlined.Info)

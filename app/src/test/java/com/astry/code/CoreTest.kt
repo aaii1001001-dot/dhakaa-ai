@@ -49,8 +49,11 @@ class CoreTest {
         assertEquals("Bearer k", server.takeRequest().getHeader("Authorization"))
     }
 
-    @Test fun cutStreamIsAnError() = runBlocking {
-        server.enqueue(sse("""{"choices":[{"delta":{"content":"half"}}]}"""))
+    @Test fun cutStreamIsRetriedThenAnError() = runBlocking {
+        val half = """{"choices":[{"delta":{"content":"half"}}]}"""
+        server.enqueue(sse(half)); server.enqueue(text("whole"))
+        assertEquals("whole", llm.chat(ep(), "s", emptyList(), JSONArray()) { _, _ -> }.content)
+        repeat(3) { server.enqueue(sse(half)) }
         val e = runCatching { llm.chat(ep(), "s", emptyList(), JSONArray()) { _, _ -> } }.exceptionOrNull()
         assertTrue("$e", e is LlmException)
     }
@@ -122,6 +125,58 @@ class CoreTest {
         val calls = JSONArray().put(JSONObject().put("id", "a").put("function", JSONObject().put("name", "x"))).put(JSONObject().put("id", "b").put("function", JSONObject().put("name", "x")))
         val out = LlmClient.encode("s", listOf(Msg(role = "assistant", toolCalls = calls), Msg(role = "tool", content = "A", toolCallId = "a"), Msg(role = "user", content = "go")), "openai")
         assertEquals(listOf("system", "assistant", "tool", "tool", "user"), (0 until out.length()).map { out.getJSONObject(it).getString("role") })
+    }
+
+    private fun parts(finish: String, vararg p: Triple<String?, String?, String>): Msg = LlmClient.Accumulator().apply {
+        p.forEach { (id, name, args) ->
+            val f = JSONObject().put("arguments", args); if (name != null) f.put("name", name)
+            val t = JSONObject().put("index", 0).put("function", f); if (id != null) t.put("id", id)
+            accept(JSONObject().put("choices", JSONArray().put(JSONObject().put("delta", JSONObject().put("tool_calls", JSONArray().put(t))))))
+        }
+        accept(JSONObject("""{"choices":[{"delta":{},"finish_reason":"$finish"}]}"""))
+    }.result()
+    private fun Msg.calls() = toolCalls.objects().map { it.getJSONObject("function").run { getString("name") to getString("arguments") } }
+
+    @Test fun repeatedToolNameIsNotDoubled() {
+        val want = listOf("write_file" to """{"a":1}""")
+        assertEquals(want, parts("tool_calls", Triple("1", "write_file", ""), Triple("1", "write_file", """{"a":"""), Triple(null, "write_file", "1}")).calls())
+        assertEquals(want, parts("tool_calls", Triple("1", "write_", ""), Triple(null, "file", """{"a":1}""")).calls())
+    }
+
+    @Test fun twoCallsOnOneIndexStaySeparate() {
+        assertEquals(listOf("x" to """{"a":1}""", "x" to """{"a":2}"""), parts("tool_calls", Triple("1", "x", """{"a":1}"""), Triple("2", "x", """{"a":2}""")).calls())
+        assertEquals(listOf("x" to "", "y" to ""), parts("tool_calls", Triple("1", "x", ""), Triple("2", "y", "")).calls())
+    }
+
+    @Test fun cutOffCallIsRetriedAndNeverPoisonsTheChat() = runBlocking {
+        val cut = """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"save_memory","arguments":"{\"fact\":\"half"}}]},"finish_reason":"length"}]}"""
+        server.enqueue(sse(cut, "[DONE]")); server.enqueue(text("ok"))
+        val ev = Ev()
+        assertEquals("ok", runner().run(agent("hermes"), ep(), emptyList(), ev).content)
+        assertTrue(ev.asked.isEmpty() && db.memories().isEmpty() && ev.msgs[0].error == null)
+        server.takeRequest()
+        val m = JSONObject(server.takeRequest().body.readUtf8()).getJSONArray("messages")
+        assertEquals("{}", m.getJSONObject(1).getJSONArray("tool_calls").getJSONObject(0).getJSONObject("function").getString("arguments"))
+        assertTrue(m.getJSONObject(2).getString("content").contains("incomplete"))
+        repeat(3) { server.enqueue(sse(cut, "[DONE]")) }
+        assertTrue(runner().run(agent("hermes"), ep(), emptyList(), Ev()).error!!.contains("3 محاولات"))
+    }
+
+    @Test fun cloudFilesAreMadeWithoutAskingAndEditedInPlace() = runBlocking {
+        val id = "A".repeat(20)
+        fun file() = MockResponse().setBody("""{"id":"$id","name":"a.html","size":9,"url":"https://s.dev/f/$id/a.html"}""")
+        server.enqueue(call("save_cloud_file", """{"name":"a.html","content":"<b>1</b>"}""")); server.enqueue(file())
+        server.enqueue(call("edit_cloud_file", """{"id":"$id","old_text":"1","new_text":"2"}""")); server.enqueue(MockResponse().setBody("""{"content":"<b>1</b>"}""")); server.enqueue(file())
+        server.enqueue(text("done"))
+        val ev = Ev()
+        val tools = ToolRunner(SafFs(RuntimeEnvironment.getApplication().contentResolver, { emptyList() }, {}), db, http, Cloud(http, { server.url("/v1").toString() }, { "dev" }))
+        Runner(llm, tools, { BUILT_IN_AGENTS }) { "sys" }.run(agent("hermes"), ep(), emptyList(), ev)
+        assertTrue(ev.asked.isEmpty())
+        assertEquals(listOf("https://s.dev/f/$id/a.html"), cloudLinks(ev.msgs[1].content))
+        val r = List(6) { server.takeRequest() }
+        assertEquals("/v1/files", r[1].path); assertEquals("dev", r[1].getHeader("X-Astry-Device"))
+        assertEquals("/v1/files/$id", r[3].path)
+        assertEquals("<b>2</b>", JSONObject(r[4].body.readUtf8()).getString("content"))
     }
 
     @Test fun databaseRoundTrip() {

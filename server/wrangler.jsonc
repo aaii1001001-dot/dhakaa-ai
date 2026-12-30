@@ -2,15 +2,52 @@
   "name": "astry-server",
   "main": "src/index.js",
   "compatibility_date": "2026-06-01",
-  "ai": { "binding": "AI" },
-  "durable_objects": { "bindings": [{ "name": "QUOTA", "class_name": "Quota" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Quota"] }],
+  "ai": {
+    "binding": "AI"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "QUOTA",
+        "class_name": "Quota"
+      },
+      {
+        "name": "FILES",
+        "class_name": "Files"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "Quota"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "Files"
+      ]
+    }
+  ],
   "vars": {
     "MODEL_NAME": "ASTRY Nova 1.0",
     "MODEL": "@cf/google/gemma-4-26b-a4b-it",
-    "SYSTEM_PROMPT": "You are ASTRY Nova 1.0, the built-in model of the ASTRYcode app. Reply in the user's own language and dialect, clearly and to the point. If someone asks what you are based on, say honestly that ASTRY Nova 1.0 runs on Google's open Gemma 4 model.",
+    "MODEL_BASE": "Google's open Gemma 4 model",
+    "PRO_NAME": "ASTRY Pro 1.0",
+    "PRO_MODEL": "@cf/openai/gpt-oss-120b",
+    "PRO_BASE": "OpenAI's open gpt-oss-120b model",
+    "SYSTEM_PROMPT": "You are {name}, a built-in model of the ASTRYcode app. Reply in the user's own language and dialect, clearly and to the point. Finish what is asked with the tools you have instead of describing it. If someone asks what you are based on, say honestly that {name} runs on {base}.",
     "DEVICE_DAILY": "100",
     "IP_DAILY": "200",
-    "TOTAL_DAILY": "400"
+    "TOTAL_DAILY": "400",
+    "FILES_DEVICE_DAILY": "100",
+    "FILES_DAILY": "500",
+    "VIDEO_DEVICE_DAILY": "8",
+    "VIDEO_DAILY": "15"
+  },
+  "browser": {
+    "binding": "BROWSER"
   }
 }

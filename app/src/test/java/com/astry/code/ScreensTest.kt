@@ -24,7 +24,7 @@ class ScreensTest {
 
     /** AndroidX keeps the first test's application for every later view model, so that one's settings are cleared. */
     @org.junit.Before @org.junit.After fun forget() {
-        vm.getApplication<App>().settings.run { providerId = "astry"; astryUrl = ""; customUrl = ""; systemPrompt = "" }
+        vm.getApplication<App>().settings.run { providerId = "astry"; astryUrl = ""; customUrl = ""; systemPrompt = ""; phoneFiles = false }
     }
 
     // Robolectric's main looper only runs when asked, and replies arrive from background threads.
@@ -67,6 +67,24 @@ class ScreensTest {
             )
         }
         shot("7_chat")
+    }
+
+    @Test fun cloudFileCards() {
+        val id = "B".repeat(20)
+        fun call(n: Int, name: String, args: String) = JSONArray().put(JSONObject().put("id", "$n").put("function", JSONObject().put("name", name).put("arguments", args)))
+        val page = "Saved لعبة.html (9120 bytes)\nid: $id\nurl: https://s.dev/f/$id/%D9%84%D8%B9%D8%A8%D8%A9.html"
+        rule.runOnUiThread {
+            vm.messages += listOf(
+                Msg(1, "user", "سو لي لعبة وفيديو لها"),
+                Msg(2, "assistant", toolCalls = call(1, "save_cloud_file", "{\"name\":\"لعبة.html\"}")), Msg(3, "tool", page, toolCallId = "1"),
+                Msg(4, "assistant", toolCalls = call(2, "edit_cloud_file", "{\"id\":\"$id\"}")), Msg(5, "tool", page, toolCallId = "2"),
+                Msg(6, "assistant", toolCalls = call(3, "make_video", "{\"name\":\"promo\"}")), Msg(7, "tool", "Saved promo.mp4 (900 bytes)\nid: x\nurl: https://s.dev/f/${"C".repeat(20)}/promo.mp4", toolCallId = "3"),
+                Msg(8, "assistant", "جاهزة. اللعبة تشتغل باللمس، والفيديو 8 ثوانٍ بدون صوت."),
+            )
+        }
+        shot("11_cloud")
+        rule.onAllNodesWithText("افتح").assertCountEquals(1) // one card for the page, although it was saved twice
+        rule.onAllNodesWithText("تنزيل").assertCountEquals(2)
     }
 
     /** The built-in model needs no setup, so this starts from a provider whose key is missing. */
@@ -117,6 +135,9 @@ class ScreensTest {
         org.junit.Assert.assertTrue(req.getHeader("X-Astry-Device")!!.length > 20)
         val sys = JSONObject(body).getJSONArray("messages").getJSONObject(0).getString("content")
         org.junit.Assert.assertTrue(sys, "اسمك صقر" in sys)
+        // Agents work in the cloud unless phone files are turned on.
+        org.junit.Assert.assertTrue("make_video" in body && "save_cloud_file" in body)
+        org.junit.Assert.assertFalse("\"delete_file\"" in body)
         full = true
         rule.runOnUiThread { vm.send("ثانية") }
         await { !vm.running && vm.messages.size == 4 }

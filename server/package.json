@@ -8,15 +8,32 @@
     "test": "node --test test/server.test.mjs"
   },
   "devDependencies": {
+    "esbuild": "*",
     "wrangler": "^4.0.0"
   },
   "cloudflare": {
     "bindings": {
-      "SYSTEM_PROMPT": { "description": "شخصية النموذج وتعليماته لكل المستخدمين." },
-      "MODEL": { "description": "النموذج الفعلي من Workers AI. اتركه كما هو إذا كنت على الخطة المجانية." },
-      "DEVICE_DAILY": { "description": "عدد الطلبات اليومي لكل جهاز." },
-      "IP_DAILY": { "description": "عدد الطلبات اليومي لكل شبكة." },
-      "TOTAL_DAILY": { "description": "عدد الطلبات اليومي لكل المستخدمين معاً." }
+      "SYSTEM_PROMPT": {
+        "description": "شخصية النموذج وتعليماته لكل المستخدمين."
+      },
+      "MODEL": {
+        "description": "النموذج الفعلي من Workers AI. اتركه كما هو إذا كنت على الخطة المجانية."
+      },
+      "DEVICE_DAILY": {
+        "description": "عدد الطلبات اليومي لكل جهاز."
+      },
+      "IP_DAILY": {
+        "description": "عدد الطلبات اليومي لكل شبكة."
+      },
+      "TOTAL_DAILY": {
+        "description": "عدد الطلبات اليومي لكل المستخدمين معاً."
+      },
+      "PRO_MODEL": {
+        "description": "نموذج ASTRY Pro. يستهلك الحصة أسرع بثلاث مرات."
+      },
+      "VIDEO_DAILY": {
+        "description": "عدد الفيديوهات اليومي للجميع. الخطة المجانية تعطي 10 دقائق رندر يومياً."
+      }
     }
   }
 }

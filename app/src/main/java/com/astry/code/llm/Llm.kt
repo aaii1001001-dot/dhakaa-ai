@@ -24,13 +24,19 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+/** Null unless [s] is one complete JSON object. Android's parser alone would accept text after it. */
+fun parseArgs(s: String): JSONObject? = runCatching {
+    val t = org.json.JSONTokener(s)
+    (t.nextValue() as? JSONObject)?.takeIf { t.nextClean() == '\u0000' }
+}.getOrNull()
+
 data class Provider(val id: String, val name: String, val url: String, val keyUrl: String = "", val needsKey: Boolean = true)
 
-/** The built-in model, served by the worker in `server/`. */
+/** The built-in model used until another is chosen, served by the worker in `server/`. */
 const val ASTRY_MODEL = "ASTRY Nova 1.0"
 
 val PROVIDERS = listOf(
-    Provider("astry", ASTRY_MODEL, BuildConfig.ASTRY_URL, needsKey = false),
+    Provider("astry", "ASTRY", BuildConfig.ASTRY_URL, needsKey = false),
     Provider("opencode", "OpenCode Zen", "https://opencode.ai/zen/v1", "https://opencode.ai/auth"),
     Provider("nous", "Nous (Hermes)", "https://inference-api.nousresearch.com/v1", "https://portal.nousresearch.com"),
     Provider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "https://openrouter.ai/keys"),
@@ -127,7 +133,15 @@ class LlmClient(base: OkHttpClient) {
         }
     }
 
+    /** Some servers now and then close the stream in the middle of a reply. Nothing has run by then, so asking again is safe. */
     private suspend fun send(e: Endpoint, body: JSONObject, onDelta: (String, String) -> Unit): Msg {
+        repeat(2) {
+            try { return sendOnce(e, body, onDelta) } catch (x: LlmException) { if (x.status != CUT) throw x }
+        }
+        return sendOnce(e, body, onDelta)
+    }
+
+    private suspend fun sendOnce(e: Endpoint, body: JSONObject, onDelta: (String, String) -> Unit): Msg {
         val req = request(e, "/chat/completions").header("Accept", "text/event-stream")
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         return call(req) { r ->
@@ -146,7 +160,7 @@ class LlmClient(base: OkHttpClient) {
                 if (acc.accept(o)) finished = true
                 onDelta(acc.text.toString(), acc.reasoning.toString())
             }
-            if (!finished) throw LlmException("انقطع الرد قبل اكتماله. أعد المحاولة.")
+            if (!finished) throw LlmException("انقطع الرد قبل اكتماله. أعد المحاولة.", CUT)
             acc.result()
         }
     }
@@ -174,8 +188,17 @@ class LlmClient(base: OkHttpClient) {
     internal class Accumulator {
         val text = StringBuilder()
         val reasoning = StringBuilder()
-        private val calls = sortedMapOf<Int, JSONObject>()
+        private val calls = ArrayList<JSONObject>()
+        private val open = HashMap<Int, JSONObject>()
         private var finish: String? = null
+
+        /** True when an event that names a tool begins another call, although it reuses the index of [call]. */
+        private fun startsNew(call: JSONObject, id: String): Boolean {
+            val f = call.getJSONObject("function")
+            if (f.getString("name").isEmpty()) return false
+            val args = f.getString("arguments")
+            return if (args.isBlank()) id.isNotEmpty() && call.getString("id").let { it.isNotEmpty() && it != id } else parseArgs(args) != null
+        }
 
         fun accept(o: JSONObject): Boolean {
             val c = o.optJSONArray("choices")?.optJSONObject(0) ?: return false
@@ -184,15 +207,21 @@ class LlmClient(base: OkHttpClient) {
                 d.str("content")?.let(text::append)
                 (d.str("reasoning_content") ?: d.str("reasoning"))?.let(reasoning::append)
                 d.optJSONArray("tool_calls").objects().forEachIndexed { n, t ->
-                    val call = calls.getOrPut(t.optInt("index", n)) {
-                        JSONObject().put("id", "").put("type", "function").put("function", JSONObject().put("name", "").put("arguments", ""))
+                    val i = t.optInt("index", n)
+                    val f = t.optJSONObject("function")
+                    val name = f?.str("name").orEmpty()
+                    var call = open[i]
+                    if (call == null || (name.isNotEmpty() && startsNew(call, t.str("id").orEmpty()))) {
+                        call = JSONObject().put("id", "").put("type", "function").put("function", JSONObject().put("name", "").put("arguments", ""))
+                        open[i] = call; calls += call
                     }
                     t.str("id")?.takeIf { it.isNotEmpty() }?.let { call.put("id", it) }
                     // Gemini signs its calls here and rejects the next turn if the signature is missing.
                     t.optJSONObject("extra_content")?.let { call.put("extra_content", it) }
-                    t.optJSONObject("function")?.let { f ->
+                    if (f != null) {
                         val g = call.getJSONObject("function")
-                        f.str("name")?.let { g.put("name", g.getString("name") + it) }
+                        // Some servers repeat the whole name in later events instead of sending it once.
+                        if (name != g.getString("name")) g.put("name", g.getString("name") + name)
                         f.str("arguments")?.let { g.put("arguments", g.getString("arguments") + it) }
                     }
                 }
@@ -202,11 +231,13 @@ class LlmClient(base: OkHttpClient) {
         }
 
         fun result(): Msg {
-            // A reply cut off by the length limit can hold half a tool call: never run those.
-            val ok = if (finish == "length") emptyList() else calls.values.filter { it.getJSONObject("function").getString("name").isNotEmpty() }
+            val ok = calls.filter { it.getJSONObject("function").getString("name").isNotEmpty() }
+            // A reply cut off by the length limit can hold half a tool call. It stays unreadable, so the
+            // runner refuses it and tells the model to send it again in smaller parts.
+            if (finish == "length") ok.lastOrNull()?.getJSONObject("function")?.let { if (it.getString("arguments").isBlank()) it.put("arguments", "{") }
             ok.forEachIndexed { i, c -> if (c.getString("id").isEmpty()) c.put("id", "call_${System.nanoTime()}_$i") }
             val note = when (finish) {
-                "length" -> "توقف الرد لأنه بلغ حد الطول. اكتب «أكمل» للمتابعة."
+                "length" -> if (ok.isEmpty()) "توقف الرد لأنه بلغ حد الطول. اكتب «أكمل» للمتابعة." else null
                 "content_filter" -> "أوقف المزود هذا الرد بسبب سياسة المحتوى."
                 else -> if (text.isBlank() && ok.isEmpty()) "أرجع النموذج رداً فارغاً. أعد المحاولة أو غيّر النموذج." else null
             }
@@ -216,6 +247,7 @@ class LlmClient(base: OkHttpClient) {
 
     companion object {
         private const val BUDGET = 400_000
+        private const val CUT = -1
         /** The ASTRY server refuses requests over 200,000 characters. */
         private const val ASTRY_BUDGET = 120_000
 
@@ -237,7 +269,7 @@ class LlmClient(base: OkHttpClient) {
                     "assistant" -> {
                         if (m.content.isBlank() && m.toolCalls == null) continue
                         val o = JSONObject().put("role", "assistant").put("content", m.content.ifEmpty { if (m.toolCalls != null) JSONObject.NULL else "" })
-                        if (m.toolCalls != null) o.put("tool_calls", m.toolCalls)
+                        if (m.toolCalls != null) o.put("tool_calls", JSONArray(m.toolCalls.objects().map(::readable)))
                         if (provider == "deepseek" && m.toolCalls != null) o.put("reasoning_content", m.reasoning)
                         out.put(o)
                         // The API needs exactly one result per call, also when the user stopped the run half-way.
@@ -256,6 +288,13 @@ class LlmClient(base: OkHttpClient) {
                 }
             }
             return out
+        }
+
+        /** Servers refuse the whole conversation when one old call isn't valid JSON, so that one is emptied. */
+        private fun readable(c: JSONObject): JSONObject {
+            val f = c.optJSONObject("function") ?: return c
+            if (parseArgs(f.optString("arguments")) != null) return c
+            return JSONObject(c.toString()).put("function", JSONObject(f.toString()).put("arguments", "{}"))
         }
 
         private fun userContent(m: Msg): Any {

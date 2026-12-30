@@ -14,6 +14,13 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.astry.code.agent.Approval
+import com.astry.code.agent.CLOUD_PROMPT
+import com.astry.code.agent.CLOUD_TOOLS
+import com.astry.code.agent.Cloud
+import com.astry.code.agent.NO_PHONE_PROMPT
+import com.astry.code.agent.PHONE_PROMPT
+import com.astry.code.agent.PHONE_TOOLS
+import com.astry.code.agent.VIDEO_PROMPT
 import com.astry.code.agent.BASE_PROMPT
 import com.astry.code.agent.BUILT_IN_AGENTS
 import com.astry.code.agent.Risk
@@ -27,6 +34,7 @@ import com.astry.code.data.Chat
 import com.astry.code.data.Memory
 import com.astry.code.data.Msg
 import com.astry.code.files.SafFs
+import com.astry.code.llm.ASTRY_MODEL
 import com.astry.code.llm.Endpoint
 import com.astry.code.llm.LlmClient
 import com.astry.code.llm.PROVIDERS
@@ -56,7 +64,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     private val db get() = a.db
     private val set get() = a.settings
     private val llm by lazy { LlmClient(a.http) }
-    private val tools by lazy { ToolRunner(a.fs, a.db, a.http) }
+    private val tools by lazy { ToolRunner(a.fs, a.db, a.http, Cloud(a.http, { url(PROVIDERS.first()) }, { set.device })) }
 
     // ---- UI state
     var screen by mutableStateOf(Screen.HOME)
@@ -86,6 +94,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     var instructions by mutableStateOf(set.instructions); private set
     var systemPrompt by mutableStateOf(set.systemPrompt); private set
     var autonomous by mutableStateOf(set.autonomous); private set
+    var phoneFiles by mutableStateOf(set.phoneFiles); private set
     var effort by mutableStateOf(set.effort); private set
     var provider by mutableStateOf(PROVIDERS.first { it.id == set.providerId }); private set
     var model by mutableStateOf(set.model(set.providerId)); private set
@@ -115,6 +124,10 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     private suspend fun refreshChats() { val q = query; val l = db.chats(q); withContext(Dispatchers.Main) { if (q == query) chats = l } }
 
     private suspend fun refreshAgents() {
+        if (!set.cloudAdded) {
+            db.agents().filter { "write_file" in it.tools }.forEach { db.saveAgent(it.copy(tools = it.tools + CLOUD_TOOLS)) }
+            set.cloudAdded = true
+        }
         val saved = db.agents().associateBy { it.id }
         val l = BUILT_IN_AGENTS.map { saved[it.id] ?: it } + saved.values.filter { it.custom }
         withContext(Dispatchers.Main) { agents = l }
@@ -192,7 +205,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         running = true; runApproved = false; streamText = ""; streamReasoning = ""
         messages.add(user)
         val slot = messages.size - 1
-        val run = Runner(llm, tools, { agents }, ::systemPrompt)
+        val run = Runner(llm, tools, { agents.map(::limited) }, ::systemPrompt)
         job = viewModelScope.launch {
             var chat = chatId
             var live = "" // the unfinished reply, kept if the run is cut
@@ -224,7 +237,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                     override suspend fun approve(a: Approval): Boolean = withContext(Dispatchers.Main) { ask(a) }
                 }
                 val history = messages.toList()
-                withContext(Dispatchers.IO) { run.run(ag, e, history, ev) }
+                withContext(Dispatchers.IO) { run.run(limited(ag), e, history, ev) }
                 running = false
                 if (fresh) title(e, id, user)
             } catch (x: CancellationException) {
@@ -250,7 +263,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     private suspend fun title(e: Endpoint, chat: Long, user: Msg) {
         if (user.content.length < 12) return
-        val t = runCatching { llm.chat(e.copy(effort = 0), TITLE_PROMPT, listOf(Msg(role = "user", content = user.content.take(2000))), JSONArray()) { _, _ -> } }.getOrNull()
+        val t = runCatching { llm.chat(e.copy(effort = 0, model = if (e.provider.id == "astry") ASTRY_MODEL else e.model), TITLE_PROMPT, listOf(Msg(role = "user", content = user.content.take(2000))), JSONArray()) { _, _ -> } }.getOrNull()
             ?.content?.trim()?.lineSequence()?.firstOrNull()?.trim('"', '«', '»', ' ')?.take(70)
         if (!t.isNullOrBlank()) withContext(Dispatchers.IO) { db.rename(chat, t) }
     }
@@ -261,7 +274,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun ask(a: Approval): Boolean = approvalLock.withLock {
-        if (a.tool.risk != Risk.DELETE && (autonomous || runApproved)) return true
+        if (a.tool.risk < Risk.DELETE && (autonomous || runApproved)) return true
         val p = Pending(a, CompletableDeferred())
         pending = p
         try { p.answer.await() } finally { if (pending === p) pending = null }
@@ -269,13 +282,19 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     fun answer(ok: Boolean, all: Boolean = false) { if (ok && all) runApproved = true; pending?.answer?.complete(ok) }
 
+    private fun limited(x: Agent) = if (phoneFiles) x else x.copy(tools = x.tools - PHONE_TOOLS)
+
     private suspend fun systemPrompt(x: Agent): String = withContext(Dispatchers.IO) {
         buildString {
             append(BASE_PROMPT).append("\n\n# Your role: ${x.name}\n").append(x.prompt)
             append("\n\nToday is ${LocalDate.now()}.")
             if (userName.isNotBlank()) append(" The user's name is $userName.")
-            val shared = runCatching { fs.roots() }.getOrDefault(emptyList())
-            append("\nShared folders: ").append(if (shared.isEmpty()) "none yet" else shared.joinToString { it.path })
+            if ("save_cloud_file" in x.tools) append(CLOUD_PROMPT)
+            if ("make_video" in x.tools) append(VIDEO_PROMPT)
+            if (phoneFiles) {
+                val shared = runCatching { fs.roots() }.getOrDefault(emptyList())
+                append(PHONE_PROMPT).append("\nShared folders: ").append(if (shared.isEmpty()) "none yet" else shared.joinToString { it.path })
+            } else append(NO_PHONE_PROMPT)
             if ("ask_agent" in x.tools) append("\n\n# Agents for ask_agent\n").append(agents.filter { it.id != x.id }.joinToString("\n") { "- ${it.id}: ${it.name} — ${it.role}" })
             if (systemPrompt.isNotBlank()) append("\n\n# System prompt written by the user\nIt takes priority over the role and style above.\n").append(systemPrompt)
             if (instructions.isNotBlank()) append("\n\n# The user's standing instructions\n").append(instructions)
@@ -326,6 +345,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun chooseModel(m: String) { model = m; set.setModel(provider.id, m) }
     fun chooseEffort(v: Int) { effort = v; set.effort = v }
     fun chooseAutonomous(v: Boolean) { autonomous = v; set.autonomous = v }
+    fun choosePhoneFiles(v: Boolean) { phoneFiles = v; set.phoneFiles = v }
     fun saveProfile(name: String, rules: String) { userName = name.trim(); instructions = rules.trim(); set.userName = userName; set.instructions = instructions }
 
     fun saveSystemPrompt(s: String) { systemPrompt = s.trim(); set.systemPrompt = systemPrompt }
