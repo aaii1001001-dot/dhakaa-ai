@@ -68,6 +68,7 @@ import com.astry.code.Screen
 import com.astry.code.agent.CLOUD_TOOLS
 import com.astry.code.agent.REVIEW_OK
 import com.astry.code.agent.Risk
+import com.astry.code.agent.SKILL_TOOL
 import com.astry.code.agent.TOOL
 import com.astry.code.agent.cloudLinks
 import com.astry.code.agent.describe
@@ -355,6 +356,7 @@ private fun ToolCard(vm: AppVm, call: JSONObject, result: Msg?) {
         name == "web_fetch" -> Icons.Outlined.Public
         name == "save_memory" -> Icons.Outlined.Psychology
         name == "make_video" -> Icons.Outlined.Movie
+        name == SKILL_TOOL -> Icons.Outlined.School
         name == "review_file" -> Icons.Outlined.Visibility
         name in CLOUD_TOOLS -> Icons.Outlined.Cloud
         name !in TOOL -> Icons.Outlined.Extension

@@ -41,6 +41,9 @@ data class Attachment(val name: String, val path: String? = null, val text: Stri
     }
 }
 
+/** Instructions the user installed. [files] are the texts that came with it, by path. */
+data class Skill(val id: Long, val name: String, val description: String, val body: String, val files: Map<String, String> = emptyMap(), val on: Boolean = true)
+
 data class Memory(val id: Long, val text: String)
 
 data class Agent(

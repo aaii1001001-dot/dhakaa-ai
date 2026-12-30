@@ -236,6 +236,50 @@ class CoreTest {
         assertEquals(3, c.length()); assertTrue(c.getJSONObject(0).getString("text").contains("0:05, 1:05") && c.getJSONObject(0).getString("text").contains("1:10"))
     }
 
+    private fun zip(vararg f: Pair<String, String>) = java.io.ByteArrayOutputStream().also { o ->
+        java.util.zip.ZipOutputStream(o).use { z -> f.forEach { (n, t) -> z.putNextEntry(java.util.zip.ZipEntry(n)); z.write(t.toByteArray()); z.closeEntry() } }
+    }.toByteArray().inputStream()
+
+    @Test fun skillsAreReadFromTextAndZip() {
+        val s = parseSkill("---\r\nname: pdf tools\ndescription: >-\n  Use for\n  PDFs\nlicense: x\n---\n# Do it\nstep", "f")
+        assertEquals("pdf-tools", s.name); assertEquals("Use for PDFs", s.description); assertEquals("# Do it\nstep", s.body)
+        assertEquals("a: \"b\"", parseSkill("---\nname: n\ndescription: \"a: \\\"b\\\"\"\n---\nx", "f").description)
+        assertEquals("تقرير", parseSkill("# تقرير\nاكتب بإيجاز", "f").name)
+        assertThrows(IllegalArgumentException::class.java) { parseSkill("---\nname: n\n---\n", "f") }
+        val md = "---\nname: %s\ndescription: d\n---\nbody"
+        val pack = readSkills(zip("r-1/README.md" to "no", "r-1/skills/a/SKILL.md" to md.format("a"), "r-1/skills/a/ref/x.md" to "X", "r-1/skills/a/bin" to "\u0000\u0001", "r-1/skills/b/SKILL.md" to md.format("b"), "r-1/other/SKILL.md" to md.format("c")), "z", "skills")
+        assertEquals(listOf("a", "b"), pack.map { it.name }); assertEquals(mapOf("ref/x.md" to "X"), pack[0].files)
+        assertEquals("a", readSkills(zip("SKILL.md" to md.format("a"), "n.txt" to "N"), "z").single().also { assertEquals(setOf("n.txt"), it.files.keys) }.name)
+        assertThrows(IllegalStateException::class.java) { readSkills(zip("a.txt" to "x"), "z") }
+        assertThrows(IllegalStateException::class.java) { readSkills("<!DOCTYPE html><html>".byteInputStream(), "z") }
+        assertEquals("https://codeload.github.com/o/r/zip/main" to "skills/a", skillSource("github.com/o/r/tree/main/skills/a"))
+        assertEquals("https://codeload.github.com/o/r/zip/main" to "skills/a", skillSource("https://github.com/o/r/blob/main/skills/a/SKILL.md"))
+        assertEquals("https://codeload.github.com/o/r/zip/HEAD" to "", skillSource("https://github.com/o/r"))
+        assertThrows(IllegalArgumentException::class.java) { skillSource("http://192.168.1.1/x.md") }
+    }
+
+    @Test fun agentsReadSkillsThatAreOn() = runBlocking {
+        db.saveSkill(Skill(0, "Ads", "d", "make it short", mapOf("ref/a.md" to "extra"))); db.saveSkill(Skill(0, "off", "d", "x", on = false))
+        db.saveSkill(Skill(0, "ads", "new", "make it short")) // same name: replaced, not doubled
+        assertEquals(listOf("off", "ads"), db.skills().map { it.name })
+        db.saveSkill(db.skills()[1].copy(files = mapOf("ref/a.md" to "extra")))
+        val tools = ToolRunner(SafFs(RuntimeEnvironment.getApplication().contentResolver, { emptyList() }, {}), db, http)
+        val out = tools.run(SKILL_TOOL, JSONObject().put("name", "/Ads"))
+        assertTrue(out, "make it short" in out && "ref/a.md" in out)
+        assertEquals("extra", tools.run(SKILL_TOOL, JSONObject().put("name", "ads").put("file", "ref/a.md")))
+        assertTrue(tools.run(SKILL_TOOL, JSONObject().put("name", "off")).startsWith("Error"))
+    }
+
+    /** A phone that has 1.3 must keep its chats. */
+    @Test fun olderDatabaseGainsSkills() {
+        val app = RuntimeEnvironment.getApplication(); app.deleteDatabase("astry.db")
+        app.openOrCreateDatabase("astry.db", 0, null).use { o ->
+            o.execSQL("CREATE TABLE memory(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)"); o.execSQL("INSERT INTO memory(text) VALUES('kept')"); o.version = 1
+        }
+        Db(app).use { d -> assertEquals("kept", d.memories().single().text); assertTrue(d.skills().isEmpty()) }
+        app.deleteDatabase("astry.db")
+    }
+
     @Test fun databaseRoundTrip() {
         val c = db.newChat("t", "morphy")
         db.add(c, Msg(role = "user", content = "100% sure", attachments = listOf(Attachment("a.txt", text = "x"))))

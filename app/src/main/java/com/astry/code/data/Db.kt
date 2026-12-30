@@ -9,7 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Local persistence. Every method touches disk: call from a background dispatcher. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "astry.db", null, 1) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "astry.db", null, 2) {
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
         db.enableWriteAheadLogging()
@@ -21,9 +21,12 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "astry.db", null, 1) {
         db.execSQL("CREATE INDEX messages_chat ON messages(chat)")
         db.execSQL("CREATE TABLE memory(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)")
         db.execSQL("CREATE TABLE agents(id TEXT PRIMARY KEY, json TEXT NOT NULL)")
+        onUpgrade(db, 1, 2)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old < 2) db.execSQL("CREATE TABLE skills(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, json TEXT NOT NULL)")
+    }
 
     private fun <T> Cursor.all(f: (Cursor) -> T): List<T> = use { c -> buildList { while (c.moveToNext()) add(f(c)) } }
 
@@ -80,6 +83,19 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "astry.db", null, 1) {
     fun memories(): List<Memory> = readableDatabase.rawQuery("SELECT id,text FROM memory ORDER BY id", null).all { Memory(it.getLong(0), it.getString(1)) }
     fun addMemory(t: String) { writableDatabase.insertOrThrow("memory", null, ContentValues().apply { put("text", t) }) }
     fun deleteMemory(id: Long) { writableDatabase.delete("memory", "id=?", arrayOf("$id")) }
+
+    fun skills(): List<Skill> = readableDatabase.rawQuery("SELECT id,name,json FROM skills ORDER BY id", null).all {
+        val o = JSONObject(it.getString(2)); val f = o.getJSONObject("files")
+        Skill(it.getLong(0), it.getString(1), o.getString("description"), o.getString("body"), f.keys().asSequence().associateWith(f::getString), o.getBoolean("on"))
+    }
+
+    /** Id 0 adds it, taking the place of a skill with the same name. */
+    fun saveSkill(s: Skill) {
+        val o = JSONObject().put("description", s.description).put("body", s.body).put("files", JSONObject(s.files)).put("on", s.on)
+        writableDatabase.insertWithOnConflict("skills", null, ContentValues().apply { if (s.id != 0L) put("id", s.id); put("name", s.name); put("json", o.toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun deleteSkill(id: Long) { writableDatabase.delete("skills", "id=?", arrayOf("$id")) }
 
     /** Rows are user-made agents and user edits of the built-in ones. */
     fun agents(): List<Agent> = readableDatabase.rawQuery("SELECT json FROM agents ORDER BY rowid", null).all {

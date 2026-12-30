@@ -69,6 +69,34 @@ class ScreensTest {
         shot("7_chat")
     }
 
+    @Test fun skillsPage() {
+        rule.runOnUiThread { vm.screen = Screen.SETTINGS }
+        rule.onNodeWithText("السكلات").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("أضف إعلان-فيديو").performScrollTo().performClick()
+        await { vm.skills.size == 1 }
+        rule.onNodeWithText("اكتب سكل").performScrollTo().performClick()
+        rule.onNodeWithText("مثل: تقرير-أسبوعي").performTextInput("ردود العملاء")
+        rule.onNodeWithText("مثل: عند كتابة تقرير أسبوعي للمدير").performTextInput("عند الرد على عميل")
+        rule.onNodeWithText("اكتب الخطوات", substring = true).performTextInput("رد بلطف وباختصار")
+        shot("14_skill_editor")
+        rule.onNodeWithText("حفظ").performScrollTo().performClick()
+        await { vm.skills.size == 2 }
+        org.junit.Assert.assertEquals("ردود-العملاء", vm.skills[1].name)
+        shot("15_skills")
+        rule.onNodeWithText("اكتب سكل").performScrollTo().performClick()
+        rule.onNodeWithText("اكتب الخطوات", substring = true).performTextInput("---\nname: pasted\ndescription: من مكان آخر\n---\nخطوة")
+        rule.onNodeWithText("pasted").assertExists(); rule.onNodeWithText("خطوة").assertExists()
+        rule.onNodeWithContentDescription("رجوع").performClick()
+        rule.onNodeWithText("تجاهلها").performClick()
+        rule.onNodeWithText("ردود-العملاء").performScrollTo().performClick()
+        rule.onNodeWithText("حذف السكل").performScrollTo().performClick()
+        org.junit.Assert.assertEquals(2, vm.skills.size)
+        rule.onNodeWithText("حذف").performClick()
+        await { vm.skills.size == 1 }
+        rule.runOnUiThread { vm.deleteSkill(vm.skills[0]) }
+        await { vm.skills.isEmpty() }
+    }
+
     @Test fun appsPage() {
         rule.runOnUiThread { vm.screen = Screen.SETTINGS }
         rule.onNodeWithText("التطبيقات").performScrollTo().performClick()

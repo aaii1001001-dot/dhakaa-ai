@@ -54,8 +54,13 @@ import com.astry.code.BuildConfig
 import com.astry.code.Screen
 import com.astry.code.agent.ALL_TOOLS
 import com.astry.code.agent.BUILT_IN_AGENTS
+import com.astry.code.agent.SKILL_TOOL
+import com.astry.code.agent.STARTER_SKILLS
 import com.astry.code.agent.TOOLS
+import com.astry.code.agent.parseSkill
+import com.astry.code.agent.skillName
 import com.astry.code.data.Agent
+import com.astry.code.data.Skill
 import com.astry.code.llm.PROVIDERS
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -143,10 +148,12 @@ fun SettingsScreen(vm: AppVm) {
     var rules by remember { mutableStateOf(vm.instructions) }
     DisposableEffect(Unit) { onDispose { vm.saveProfile(name, rules) } }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) { vm.saveProfile(name, rules) }
+    // Set by an editor with unsaved text, so the arrow asks before leaving it.
+    var guard by remember { mutableStateOf<(() -> Unit)?>(null) }
     val back = { if (page.isEmpty()) vm.screen = Screen.HOME else page = "" }
     BackHandler(!vm.drawer, back)
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal = 14.dp)) {
-        TopBar(when (page) { "memory" -> "الذاكرة"; "system" -> "برومبت النظام"; "licenses" -> "التراخيص"; "apps" -> "التطبيقات"; else -> "الإعدادات" }, back)
+        TopBar(when (page) { "memory" -> "الذاكرة"; "system" -> "برومبت النظام"; "licenses" -> "التراخيص"; "apps" -> "التطبيقات"; "skills" -> "السكلات"; else -> "الإعدادات" }, guard ?: back)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             when (page) {
                 "memory" -> {
@@ -157,6 +164,7 @@ fun SettingsScreen(vm: AppVm) {
                 }
                 "system" -> SystemPromptPage(vm)
                 "apps" -> AppsPage(vm)
+                "skills" -> SkillsPage(vm) { guard = it }
                 "licenses" -> {
                     val text by produceState("") { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ctx.assets.open("licenses.txt").bufferedReader().readText() } }
                     Text(text, Modifier.padding(8.dp), color = Dim, fontSize = 12.5.sp, lineHeight = 19.sp)
@@ -172,6 +180,7 @@ fun SettingsScreen(vm: AppVm) {
                         RowItem("المزود والمفتاح", vm.provider.name, Icons.Outlined.Key) { vm.providerSheet = true }
                         RowItem("برومبت النظام", if (vm.systemPrompt.isEmpty()) "غير مكتوب" else vm.systemPrompt.lineSequence().first(), Icons.Outlined.Terminal) { page = "system" }
                         RowItem("التطبيقات", if (vm.connections.isEmpty()) "اربط GitHub وغيره بالوكلاء" else vm.connections.joinToString("، ") { it.name }, Icons.Outlined.Extension) { page = "apps" }
+                        RowItem("السكلات", if (vm.skills.isEmpty()) "علّم الوكلاء طريقة شغلك" else "${vm.skills.count { it.on }} مفعّل من ${vm.skills.size}", Icons.Outlined.School) { page = "skills" }
                         RowItem("الوكلاء", "${vm.agents.size} وكيلاً", Icons.Outlined.Groups) { vm.screen = Screen.AGENTS }
                         RowItem("الذاكرة", "ما يتذكره الوكلاء عنك", Icons.Outlined.Psychology) { page = "memory" }
                     }
@@ -229,6 +238,66 @@ private fun AppsPage(vm: AppVm) {
             vm.link(name, url, key) { why -> if (why == null) { key = ""; vm.toast = "تم ربط $name" } else error = why }
         }
     }
+}
+
+@Composable
+private fun SkillsPage(vm: AppVm, guard: ((() -> Unit)?) -> Unit) {
+    var edit by remember { mutableStateOf<Skill?>(null) }
+    var link by remember { mutableStateOf<String?>(null) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) vm.installSkill(u) }
+    edit?.let { SkillEditor(vm, it, guard) { edit = null }; return }
+    Text("السكل تعليمات لنوع معيّن من الشغل. يستخدمه الوكيل وحده عندما يناسب طلبك، أو اكتب /اسم-السكل في رسالتك.", Modifier.padding(8.dp), color = Dim, fontSize = 14.sp, lineHeight = 22.sp)
+    if (vm.skills.isNotEmpty()) Group {
+        vm.skills.forEach { s -> RowItem(s.name, s.description.take(120).ifEmpty { null }, trailing = { Toggle(s.on, s.name) { on -> vm.saveSkill(s.copy(on = on)) } }) { edit = s } }
+    }
+    Section("إضافة سكل")
+    Group {
+        RowItem("اكتب سكل", "اكتبه بنفسك أو الصقه", Icons.Outlined.Edit) { edit = Skill(0, "", "", "") }
+        RowItem("من رابط", "رابط GitHub أو رابط ملف SKILL.md", Icons.Outlined.Link) { link = "" }
+        RowItem("من ملف", "SKILL.md أو zip", Icons.Outlined.UploadFile) { pick.launch(arrayOf("*/*")) }
+    }
+    if (vm.skillsBusy) Text("جارٍ إضافة السكل…", Modifier.padding(12.dp), color = Dim, fontSize = 14.sp)
+    val ready = STARTER_SKILLS.filter { vm.sameName(it) == null }
+    if (ready.isNotEmpty()) {
+        Section("جاهزة")
+        Group { ready.forEach { s -> RowItem(s.name, s.description, trailing = { RoundBtn(Icons.Rounded.Add, "أضف ${s.name}", bg = CardHigh) { vm.keepSkills(listOf(s)) } }) } }
+    }
+    Text("أضف السكلات من مصدر تثق فيه، لأن الوكيل يتبع تعليماتها.", Modifier.padding(8.dp, 12.dp), color = Dim, fontSize = 13.sp)
+    link?.let { l ->
+        Dialog("سكل من رابط", { link = null }, "أضف", onConfirm = { if (l.isNotBlank()) { vm.installSkill(l); link = null } }) { Field(l, { link = it }, "https://github.com/…", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri)) }
+    }
+    val waiting = vm.skillsWaiting
+    if (waiting.isNotEmpty()) Dialog("استبدال الموجود؟", { vm.skillsWaiting = emptyList() }, "استبدال", danger = true, onConfirm = { vm.keepSkills(waiting) }) {
+        Text("عندك سكل بنفس الاسم: ${waiting.filter { vm.sameName(it) != null }.joinToString("، ") { it.name }}. ستحل النسخة الجديدة مكانه وتُفقد تعديلاتك عليه.", color = Dim)
+    }
+}
+
+@Composable
+private fun SkillEditor(vm: AppVm, start: Skill, guard: ((() -> Unit)?) -> Unit, onClose: () -> Unit) {
+    var name by remember { mutableStateOf(start.name) }
+    var about by remember { mutableStateOf(start.description) }
+    var body by remember { mutableStateOf(start.body) }
+    var ask by remember { mutableStateOf("") }
+    val next = start.copy(name = skillName(name), description = about.trim(), body = body.trim())
+    val changed = name != start.name || about != start.description || body != start.body
+    val leave = { if (changed) ask = "leave" else onClose() }
+    val current by rememberUpdatedState(leave)
+    DisposableEffect(Unit) { guard { current() }; onDispose { guard(null) } }
+    BackHandler(onBack = leave)
+    Section("الاسم"); Field(name, { name = it }, "مثل: تقرير-أسبوعي")
+    Section("متى يُستخدم؟"); Field(about, { about = it }, "مثل: عند كتابة تقرير أسبوعي للمدير", single = false)
+    Section("التعليمات"); Field(body, { t ->
+        // A whole SKILL.md pasted here fills the fields from its header.
+        val whole = if (name.isBlank() && t.trimStart().startsWith("---")) runCatching { parseSkill(t, "") }.getOrNull()?.takeIf { it.body != t.trim() } else null
+        if (whole != null) { name = whole.name; about = whole.description; body = whole.body } else body = t
+    }, "اكتب الخطوات والأسلوب الذي تريده بالتفصيل", single = false, minHeight = 260.dp, style = androidx.compose.material3.LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 23.sp))
+    if (start.files.isNotEmpty()) { Section("ملفات مرفقة"); Text(start.files.keys.joinToString("\n"), Modifier.padding(horizontal = 8.dp), color = Dim, fontSize = 13.sp, lineHeight = 21.sp) }
+    val taken = name.isNotBlank() && vm.sameName(next) != null
+    if (taken) Text("عندك سكل بهذا الاسم.", Modifier.padding(8.dp), color = Red, fontSize = 14.sp)
+    PillBtn("حفظ", Modifier.fillMaxWidth().padding(top = 14.dp), enabled = name.isNotBlank() && about.isNotBlank() && body.isNotBlank() && !taken) { vm.saveSkill(next); onClose() }
+    if (start.id != 0L) PillBtn("حذف السكل", Modifier.fillMaxWidth().padding(top = 8.dp), Icons.Outlined.Delete, solid = false) { ask = "delete" }
+    if (ask == "delete") Dialog("حذف ${start.name}؟", { ask = "" }, "حذف", danger = true, onConfirm = { vm.deleteSkill(start); onClose() }) { Text("سيُحذف السكل وملفاته من هذا الهاتف.", color = Dim) }
+    if (ask == "leave") Dialog("لم تحفظ التعديلات", { ask = "" }, "تجاهلها", danger = true, onConfirm = onClose) { Text("إذا خرجت الآن ستفقد ما كتبته.", color = Dim) }
 }
 
 /** Saved when leaving the page, so closing the app or pressing back never loses what was written. */
@@ -295,7 +364,7 @@ private fun AgentEditor(vm: AppVm, start: Agent, onClose: () -> Unit) {
             Section("الوصف"); Field(x.role, { x = x.copy(role = it) }, "ماذا يفعل؟")
             Section("تعليماته"); Field(x.prompt, { x = x.copy(prompt = it) }, "اكتب شخصيته وطريقة عمله بالتفصيل", single = false, minHeight = 180.dp, style = androidx.compose.material3.LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 23.sp))
             Section("أدواته")
-            Group { TOOLS.forEach { t -> RowItem(t.label, trailing = { Toggle(t.name in x.tools, t.label) { on -> x = x.copy(tools = if (on) x.tools + t.name else x.tools - t.name) } }) } }
+            Group { TOOLS.filter { it.name != SKILL_TOOL }.forEach { t -> RowItem(t.label, trailing = { Toggle(t.name in x.tools, t.label) { on -> x = x.copy(tools = if (on) x.tools + t.name else x.tools - t.name) } }) } }
             if (start.custom) { if (exists) PillBtn("حذف الوكيل", Modifier.fillMaxWidth().padding(top = 12.dp), Icons.Outlined.Delete, solid = false) { reset = true } }
             else if (BUILT_IN_AGENTS.none { it == start }) PillBtn("استرجاع الأصلي", Modifier.fillMaxWidth().padding(top = 12.dp), Icons.Rounded.Refresh, solid = false) { reset = true }
             Spacer(Modifier.height(12.dp))

@@ -38,6 +38,7 @@ val TOOLS: List<Tool> = listOf(
     Tool("copy_file", "نسخ", Risk.CHANGE, "Copy a file or folder to a new full path.", listOf(Triple("from", "string", true), Triple("to", "string", true))),
     Tool("move_file", "نقل أو إعادة تسمية", Risk.CHANGE, "Move or rename a file or folder to a new full path.", listOf(Triple("from", "string", true), Triple("to", "string", true))),
     Tool("delete_file", "حذف", Risk.DELETE, "Permanently delete a file or folder. The user is always asked first.", listOf(Triple("path", "string", true))),
+    Tool(SKILL_TOOL, "سكل", Risk.READ, "Read the instructions of an installed skill, or one of its files.", listOf(Triple("name", "string", true), Triple("file", "string", false))),
     Tool("web_fetch", "فتح صفحة ويب", Risk.CHANGE, "Fetch a public https page and return its text.", listOf(Triple("url", "string", true))),
     Tool("save_memory", "حفظ في الذاكرة", Risk.CHANGE, "Save one durable fact about the user or their projects, as a declarative sentence. It is shown to you in every future chat.", listOf(Triple("fact", "string", true))),
     Tool("ask_agent", "تكليف وكيل", Risk.READ, "Give a self-contained task to another agent and get its final answer. It does not see this conversation, so include every needed path and detail.", listOf(Triple("agent", "string", true), Triple("task", "string", true))),
@@ -48,8 +49,9 @@ val READ_TOOLS = setOf("read_cloud_file", "list_files", "read_file", "find_files
 val CLOUD_TOOLS = setOf("review_file", "save_cloud_file", "read_cloud_file", "edit_cloud_file", "make_video")
 /** Offered only when the user turns on phone files in the settings. */
 val PHONE_TOOLS = setOf("list_files", "read_file", "find_files", "search_files", "write_file", "edit_file", "make_folder", "copy_file", "move_file", "delete_file")
-val FILE_TOOLS = TOOLS.map { it.name }.toSet() - "ask_agent"
-val ALL_TOOLS = TOOLS.map { it.name }.toSet()
+/** [SKILL_TOOL] is left out: every agent has it whenever a skill is on. */
+val ALL_TOOLS = TOOLS.map { it.name }.toSet() - SKILL_TOOL
+val FILE_TOOLS = ALL_TOOLS - "ask_agent"
 
 fun toolSchemas(names: Set<String>, apps: List<Tool> = emptyList()): JSONArray = JSONArray(
     (TOOLS.filter { it.name in names } + apps).map { t ->
@@ -65,13 +67,15 @@ fun toolSchemas(names: Set<String>, apps: List<Tool> = emptyList()): JSONArray =
     },
 )
 
+/** Resolved addresses are checked too, so a public name can't point the app at the home network. */
+fun publicOnly(http: OkHttpClient): OkHttpClient = http.newBuilder().dns(object : Dns {
+    override fun lookup(hostname: String): List<InetAddress> = Dns.SYSTEM.lookup(hostname).also { l ->
+        if (l.any { isPrivateHost(it.hostAddress.orEmpty().substringBefore('%')) }) throw UnknownHostException("private address")
+    }
+}).followSslRedirects(false).build()
+
 class ToolRunner(private val fs: SafFs, private val db: Db, http: OkHttpClient, private val cloud: Cloud? = null) {
-    // Resolved addresses are checked too, so a public name can't point the assistant at the home network.
-    private val web = http.newBuilder().dns(object : Dns {
-        override fun lookup(hostname: String): List<InetAddress> = Dns.SYSTEM.lookup(hostname).also { l ->
-            if (l.any { isPrivateHost(it.hostAddress.orEmpty().substringBefore('%')) }) throw UnknownHostException("private address")
-        }
-    }).followSslRedirects(false).build()
+    private val web = publicOnly(http)
 
     /** Never throws except for cancellation: failures go back to the model as text it can act on. */
     suspend fun run(name: String, a: JSONObject): String = withContext(Dispatchers.IO) {
@@ -137,6 +141,7 @@ class ToolRunner(private val fs: SafFs, private val db: Db, http: OkHttpClient, 
             if (name == "copy_file") "Copied to ${fs.copy(src, dir, nm).path}" else "Moved to ${fs.move(src, dir, nm).path}"
         }
         "delete_file" -> fs.get(a.need("path")).let { fs.delete(it); "Deleted ${it.path}" }
+        SKILL_TOOL -> useSkill(db.skills().filter { it.on }, a.need("name"), a.str("file"))
         "web_fetch" -> fetch(a.need("url"))
         "save_memory" -> { db.addMemory(a.need("fact").take(500)); "Saved" }
         else -> "Error: unknown tool $name"
@@ -186,6 +191,7 @@ fun describe(name: String, a: JSONObject, agents: List<Agent>): String = when (n
     "web_fetch" -> a.str("url").orEmpty()
     "save_cloud_file", "make_video" -> a.str("name").orEmpty()
     "read_cloud_file", "edit_cloud_file", "review_file" -> ""
+    SKILL_TOOL -> listOfNotNull(a.str("name"), a.str("file")).joinToString(" / ")
     "save_memory" -> a.str("fact").orEmpty()
     "ask_agent" -> (agents.firstOrNull { it.id == a.str("agent") }?.name ?: a.str("agent").orEmpty()) + ": " + a.str("task").orEmpty().take(120)
     in TOOL -> a.str("path").orEmpty()

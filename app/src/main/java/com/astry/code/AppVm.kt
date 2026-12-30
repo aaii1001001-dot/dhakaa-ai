@@ -24,6 +24,12 @@ import com.astry.code.agent.Mcp
 import com.astry.code.agent.NO_PHONE_PROMPT
 import com.astry.code.agent.PHONE_PROMPT
 import com.astry.code.agent.PHONE_TOOLS
+import com.astry.code.agent.SKILL_TOOL
+import com.astry.code.agent.downloadSkills
+import com.astry.code.agent.publicOnly
+import com.astry.code.agent.readSkills
+import com.astry.code.agent.skillsPrompt
+import com.astry.code.data.Skill
 import com.astry.code.agent.VIDEO_PROMPT
 import com.astry.code.agent.BASE_PROMPT
 import com.astry.code.agent.BUILT_IN_AGENTS
@@ -116,7 +122,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     private var runApproved = false
     private val approvalLock = Mutex()
 
-    init { io({ refreshAgents(); refreshChats() }) {} }
+    init { io({ refreshAgents(); refreshChats(); refreshSkills() }) {} }
 
     private fun <T> io(work: suspend () -> T, done: (T) -> Unit) = viewModelScope.launch {
         try {
@@ -295,7 +301,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     fun answer(ok: Boolean, all: Boolean = false) { if (ok && all) runApproved = true; pending?.answer?.complete(ok) }
 
-    private fun limited(x: Agent) = if (phoneFiles) x else x.copy(tools = x.tools - PHONE_TOOLS)
+    private fun limited(x: Agent) = x.copy(tools = (if (phoneFiles) x.tools else x.tools - PHONE_TOOLS).let { if (skills.any { s -> s.on }) it + SKILL_TOOL else it })
 
     private suspend fun systemPrompt(x: Agent): String = withContext(Dispatchers.IO) {
         buildString {
@@ -309,6 +315,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                 append(PHONE_PROMPT).append("\nShared folders: ").append(if (shared.isEmpty()) "none yet" else shared.joinToString { it.path })
             } else append(NO_PHONE_PROMPT)
             if (apps.isNotEmpty()) append("\n\n# Connected apps\nThe user connected: ${apps.joinToString { it.app.name }}. Their tools start with the app's name in brackets. Use them when the task is about that app.")
+            db.skills().filter { it.on }.let { if (it.isNotEmpty()) append(skillsPrompt(it)) }
             if ("ask_agent" in x.tools) append("\n\n# Agents for ask_agent\n").append(agents.filter { it.id != x.id }.joinToString("\n") { "- ${it.id}: ${it.name} — ${it.role}" })
             if (systemPrompt.isNotBlank()) append("\n\n# System prompt written by the user\nIt takes priority over the role and style above.\n").append(systemPrompt)
             if (instructions.isNotBlank()) append("\n\n# The user's standing instructions\n").append(instructions)
@@ -410,6 +417,35 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun unlink(c: Connection) {
         apps = apps.filter { it.app.id != c.id }; set.connections = set.connections - c; set.setKey("app_" + c.id, "")
         connections = set.connections; appTools = appTools - c.id; appErrors = appErrors - c.id
+    }
+
+    // ---- skills
+    var skills by mutableStateOf<List<Skill>>(emptyList()); private set
+    var skillsBusy by mutableStateOf(false); private set
+    /** Read from a file or link, but some have the name of an installed one: waits for the user's answer. */
+    var skillsWaiting by mutableStateOf<List<Skill>>(emptyList())
+
+    private suspend fun refreshSkills() { val l = db.skills(); withContext(Dispatchers.Main) { skills = l } }
+    fun saveSkill(s: Skill) = io({ db.saveSkill(s); refreshSkills() }) {}
+    fun deleteSkill(s: Skill) = io({ db.deleteSkill(s.id); refreshSkills() }) {}
+    fun sameName(s: Skill) = skills.firstOrNull { it.id != s.id && it.name.equals(s.name, true) }
+
+    fun installSkill(link: String) = bring { downloadSkills(publicOnly(a.http), link) }
+    fun installSkill(uri: Uri) = bring {
+        val name = a.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "سكل"
+        (a.contentResolver.openInputStream(uri) ?: error("تعذّر فتح الملف")).use { readSkills(it, name) }
+    }
+
+    private fun bring(read: () -> List<Skill>) {
+        if (skillsBusy) return
+        skillsBusy = true
+        // A pack starts switched off, so dozens of descriptions don't ride along with every message.
+        io({ read().let { l -> if (l.size > 1) l.map { it.copy(on = false) } else l } }) { l -> if (l.any { sameName(it) != null }) skillsWaiting = l else keepSkills(l) }.invokeOnCompletion { skillsBusy = false }
+    }
+
+    fun keepSkills(l: List<Skill>) {
+        skillsWaiting = emptyList()
+        io({ l.forEach { s -> db.saveSkill(s.copy(on = sameName(s)?.on ?: s.on)) }; refreshSkills() }) { toast = if (l.size == 1) "أُضيف سكل «${l[0].name}»" else "أُضيف ${l.size} سكل. فعّل ما تحتاجه منها." }
     }
 
     // ---- memory
