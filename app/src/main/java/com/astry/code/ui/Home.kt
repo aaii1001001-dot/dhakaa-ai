@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import com.astry.code.AppVm
 import com.astry.code.Screen
 import com.astry.code.agent.CLOUD_TOOLS
+import com.astry.code.agent.REVIEW_OK
 import com.astry.code.agent.Risk
 import com.astry.code.agent.TOOL
 import com.astry.code.agent.cloudLinks
@@ -229,6 +230,7 @@ private fun Composer(vm: AppVm, onVoice: () -> Unit) {
         if (vm.attachments.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp), Arrangement.spacedBy(8.dp)) {
             vm.attachments.toList().forEach { x -> AttachmentChip(x) { vm.attachments.remove(x) } }
         }
+        if (vm.attaching > 0) Row(Modifier.padding(14.dp, 8.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) { Logo(28.dp, breathing = true); Text("جارٍ تجهيز المرفق…", color = Dim, fontSize = 13.sp) }
         BasicTextField(
             vm.input, { vm.input = it }, Modifier.fillMaxWidth().padding(14.dp, 12.dp).semantics { contentDescription = "اكتب رسالتك" },
             textStyle = LocalTextStyle.current.copy(fontSize = 16.sp, lineHeight = 25.sp, textDirection = TextDirection.ContentOrRtl), cursorBrush = SolidColor(Ink), maxLines = 7,
@@ -239,6 +241,7 @@ private fun Composer(vm: AppVm, onVoice: () -> Unit) {
                 RoundBtn(Icons.Rounded.Add, "إرفاق", bg = Color(0xFF2C2C31), inner = 42.dp) { menu = true }
                 DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(18.dp), containerColor = Card) {
                     MenuRow("صور", Icons.Outlined.Image) { menu = false; images.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                    MenuRow("فيديو", Icons.Outlined.Movie) { menu = false; images.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
                     MenuRow("ملفات نصية وكود", Icons.Outlined.AttachFile) { menu = false; files.launch(arrayOf("*/*")) }
                     MenuRow("مجلد أو مشروع", Icons.Outlined.Folder) { menu = false; vm.screen = Screen.FILES }
                 }
@@ -266,7 +269,10 @@ private fun Composer(vm: AppVm, onVoice: () -> Unit) {
 private fun AttachmentChip(x: Attachment, onRemove: (() -> Unit)?) {
     Box {
         if (x.path != null) FileImage(x.path, Modifier.size(84.dp).clip(RoundedCornerShape(16.dp)))
-        else Row(Modifier.widthIn(max = 220.dp).height(52.dp).background(CardHigh, RoundedCornerShape(16.dp)).padding(start = 12.dp, end = if (onRemove != null) 44.dp else 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        if (x.frames.isNotEmpty()) Row(Modifier.align(Alignment.BottomStart).padding(6.dp).background(Color(0xCC000000), CircleShape).padding(horizontal = 6.dp, vertical = 2.dp), Arrangement.spacedBy(3.dp), Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Movie, "فيديو", Modifier.size(12.dp)); Text("%d:%02d".format(java.util.Locale.US, x.seconds / 60, x.seconds % 60), fontSize = 11.sp, lineHeight = 14.sp)
+        }
+        if (x.path == null) Row(Modifier.widthIn(max = 220.dp).height(52.dp).background(CardHigh, RoundedCornerShape(16.dp)).padding(start = 12.dp, end = if (onRemove != null) 44.dp else 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Icon(Icons.AutoMirrored.Rounded.InsertDriveFile, null, Modifier.size(20.dp), tint = Dim)
             Text(x.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -349,18 +355,20 @@ private fun ToolCard(vm: AppVm, call: JSONObject, result: Msg?) {
         name == "web_fetch" -> Icons.Outlined.Public
         name == "save_memory" -> Icons.Outlined.Psychology
         name == "make_video" -> Icons.Outlined.Movie
+        name == "review_file" -> Icons.Outlined.Visibility
         name in CLOUD_TOOLS -> Icons.Outlined.Cloud
+        name !in TOOL -> Icons.Outlined.Extension
         TOOL[name]?.risk == Risk.READ -> Icons.Outlined.Search
         else -> Icons.Outlined.Edit
     }
-    Expandable(TOOL[name]?.label ?: name, describe(name, args, vm.agents) + if (result == null && vm.running) " …" else "", icon, result?.content ?: "لم تُنفذ بعد", if (failed) Red else Ink)
+    Expandable(TOOL[name]?.label ?: vm.appTool(name) ?: name, describe(name, args, vm.agents) + if (result == null && vm.running) " …" else "", icon, result?.content ?: "لم تُنفذ بعد", if (failed) Red else Ink)
     // A file edited several times gets one card, under its latest change.
-    if (!failed && result != null && (name in CLOUD_TOOLS || name == "ask_agent")) cloudLinks(result.content).filter { u -> vm.messages.none { it.id > result.id && it.role == "tool" && u.substringBeforeLast('/') in it.content } }.forEach { CloudCard(it) }
+    if (!failed && result != null && (name in CLOUD_TOOLS || name == "ask_agent")) cloudLinks(result.content).filter { u -> vm.messages.none { it.id > result.id && it.role == "tool" && u.substringBeforeLast('/') in it.content } }.forEach { CloudCard(it, REVIEW_OK in result.content) }
 }
 
 /** A finished file. Opening and downloading go through the browser, so the app needs no storage permission. */
 @Composable
-private fun CloudCard(url: String) {
+private fun CloudCard(url: String, checked: Boolean) {
     val ctx = LocalContext.current
     val name = remember(url) { android.net.Uri.decode(url.substringAfterLast('/')) }
     val film = name.endsWith(".mp4")
@@ -370,7 +378,7 @@ private fun CloudCard(url: String) {
             Box(Modifier.size(44.dp).background(CardHigh, RoundedCornerShape(14.dp)), Alignment.Center) { Icon(if (film) Icons.Outlined.Movie else Icons.Outlined.Public, null, Modifier.size(22.dp), tint = Ice) }
             Column(Modifier.weight(1f)) {
                 Text(name, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("يبقى الرابط 30 يوماً من آخر تعديل", color = Dim, fontSize = 12.5.sp)
+                Text(if (checked) "راجعته ASTRY بعينها ✓ يبقى 30 يوماً" else "يبقى الرابط 30 يوماً من آخر تعديل", color = Dim, fontSize = 12.5.sp)
             }
         }
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {

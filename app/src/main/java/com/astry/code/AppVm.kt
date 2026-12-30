@@ -4,10 +4,12 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -17,6 +19,8 @@ import com.astry.code.agent.Approval
 import com.astry.code.agent.CLOUD_PROMPT
 import com.astry.code.agent.CLOUD_TOOLS
 import com.astry.code.agent.Cloud
+import com.astry.code.agent.Connection
+import com.astry.code.agent.Mcp
 import com.astry.code.agent.NO_PHONE_PROMPT
 import com.astry.code.agent.PHONE_PROMPT
 import com.astry.code.agent.PHONE_TOOLS
@@ -56,6 +60,7 @@ import java.time.LocalDate
 import java.util.UUID
 
 enum class Screen { HOME, FILES, AGENTS, SETTINGS }
+private const val FRAMES = 12
 data class Pending(val approval: Approval, val answer: CompletableDeferred<Boolean>)
 
 class AppVm(app: Application) : AndroidViewModel(app) {
@@ -76,6 +81,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     var toast by mutableStateOf<String?>(null)
     var input by mutableStateOf("")
     val attachments = mutableStateListOf<Attachment>()
+    /** Files still being prepared; a long video takes a few seconds. */
+    var attaching by mutableIntStateOf(0); private set
 
     var chats by mutableStateOf<List<Chat>>(emptyList()); private set
     var query by mutableStateOf(""); private set
@@ -128,6 +135,10 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             db.agents().filter { "write_file" in it.tools }.forEach { db.saveAgent(it.copy(tools = it.tools + CLOUD_TOOLS)) }
             set.cloudAdded = true
         }
+        if (!set.reviewAdded) {
+            db.agents().filter { "save_cloud_file" in it.tools }.forEach { db.saveAgent(it.copy(tools = it.tools + "review_file")) }
+            set.reviewAdded = true
+        }
         val saved = db.agents().associateBy { it.id }
         val l = BUILT_IN_AGENTS.map { saved[it.id] ?: it } + saved.values.filter { it.custom }
         withContext(Dispatchers.Main) { agents = l }
@@ -153,7 +164,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun deleteChat(c: Chat) {
         if (c.id == chatId) newChat()
         io({
-            db.messages(c.id).flatMap { it.attachments }.forEach { x -> x.path?.let { File(it).delete() } }
+            db.messages(c.id).flatMap { it.attachments }.flatMap { it.files }.forEach { File(it).delete() }
             db.deleteChat(c.id); refreshChats()
         }) {}
     }
@@ -181,7 +192,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     /** Returns false when nothing was sent (no text, or the provider still needs setup). */
     fun send(text: String = input): Boolean {
         val t = text.trim()
-        if (running || (t.isEmpty() && attachments.isEmpty())) return false
+        if (running || attaching > 0 || (t.isEmpty() && attachments.isEmpty())) return false
         val e = endpoint() ?: return false
         val m = Msg(role = "user", content = t, attachments = attachments.toList())
         input = ""; attachments.clear()
@@ -206,7 +217,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         running = true; runApproved = false; streamText = ""; streamReasoning = ""
         messages.add(user)
         val slot = messages.size - 1
-        val run = Runner(llm, tools, { agents.map(::limited) }, ::systemPrompt)
+        val run = Runner(llm, tools, { agents.map(::limited) }, { apps }, ::systemPrompt)
         job = viewModelScope.launch {
             var chat = chatId
             var live = "" // the unfinished reply, kept if the run is cut
@@ -238,6 +249,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                     override suspend fun approve(a: Approval): Boolean = withContext(Dispatchers.Main) { ask(a) }
                 }
                 val history = messages.toList()
+                if (connections.isNotEmpty()) openApps()
                 withContext(Dispatchers.IO) { run.run(limited(ag), e, history, ev) }
                 running = false
                 if (fresh) title(e, id, user)
@@ -296,6 +308,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                 val shared = runCatching { fs.roots() }.getOrDefault(emptyList())
                 append(PHONE_PROMPT).append("\nShared folders: ").append(if (shared.isEmpty()) "none yet" else shared.joinToString { it.path })
             } else append(NO_PHONE_PROMPT)
+            if (apps.isNotEmpty()) append("\n\n# Connected apps\nThe user connected: ${apps.joinToString { it.app.name }}. Their tools start with the app's name in brackets. Use them when the task is about that app.")
             if ("ask_agent" in x.tools) append("\n\n# Agents for ask_agent\n").append(agents.filter { it.id != x.id }.joinToString("\n") { "- ${it.id}: ${it.name} — ${it.role}" })
             if (systemPrompt.isNotBlank()) append("\n\n# System prompt written by the user\nIt takes priority over the role and style above.\n").append(systemPrompt)
             if (instructions.isNotBlank()) append("\n\n# The user's standing instructions\n").append(instructions)
@@ -351,6 +364,54 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     fun saveSystemPrompt(s: String) { systemPrompt = s.trim(); set.systemPrompt = systemPrompt }
 
+    // ---- connected apps
+    /** Apps that answered. One that can't be reached is left out of the run and shown as such in the settings. */
+    @Volatile private var apps: List<Mcp> = emptyList()
+    var connections by mutableStateOf(set.connections); private set
+    var appTools by mutableStateOf<Map<String, Int>>(emptyMap()); private set
+    var appErrors by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    var linking by mutableStateOf(false); private set
+
+    private suspend fun openApps() = withContext(Dispatchers.IO) {
+        connections.filter { c -> apps.none { it.app.id == c.id } }.forEach { c ->
+            val m = Mcp(a.http, c, set.key("app_" + c.id))
+            try {
+                m.connect(); apps = apps + m
+                withContext(Dispatchers.Main) { appTools = appTools + (c.id to m.tools.size); appErrors = appErrors - c.id }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                withContext(Dispatchers.Main) { appErrors = appErrors + (c.id to (e.message ?: "تعذّر الاتصال")) }
+            }
+        }
+    }
+
+    fun appTool(name: String) = apps.firstNotNullOfOrNull { m -> m.tools.firstOrNull { it.name == name }?.label }
+    fun checkApps() = io({ openApps() }) {}
+
+    /** Connects first and saves only what works. [done] gets null, or why it failed. */
+    fun link(name: String, url: String, key: String, done: (String?) -> Unit) {
+        checkUrl(url.trim())?.let { done(it); return }
+        if (linking) return
+        linking = true
+        viewModelScope.launch {
+            val c = Connection("a" + UUID.randomUUID().toString().take(4), name.trim().ifEmpty { "تطبيق" }, url.trim())
+            val why = withContext(Dispatchers.IO) {
+                try {
+                    val m = Mcp(a.http, c, key.trim()).apply { connect() }
+                    if (key.isNotBlank()) set.setKey("app_" + c.id, key.trim())
+                    set.connections = set.connections + c; apps = apps + m
+                    withContext(Dispatchers.Main) { connections = set.connections; appTools = appTools + (c.id to m.tools.size) }
+                    null
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { e.message ?: "تعذّر الاتصال" }
+            }
+            linking = false; done(why)
+        }
+    }
+
+    fun unlink(c: Connection) {
+        apps = apps.filter { it.app.id != c.id }; set.connections = set.connections - c; set.setKey("app_" + c.id, "")
+        connections = set.connections; appTools = appTools - c.id; appErrors = appErrors - c.id
+    }
+
     // ---- memory
     fun loadMemories() = io({ db.memories() }) { memories = it }
     fun deleteMemory(m: Memory) = io({ db.deleteMemory(m.id); db.memories() }) { memories = it }
@@ -366,16 +427,42 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun attach(uri: Uri) = io({
         val cr = a.contentResolver
         val name = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "file"
-        if (cr.getType(uri)?.startsWith("image/") == true) Attachment(name, path = saveImage(uri, "attachments", 1568))
+        val type = cr.getType(uri).orEmpty()
+        if (type.startsWith("image/")) Attachment(name, path = saveImage(uri, "attachments", 1568))
+        else if (type.startsWith("video/")) saveVideo(uri, name)
         else {
             val b = (cr.openInputStream(uri) ?: error("تعذّر فتح الملف")).use { s ->
                 val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(16384)
                 while (true) { val r = s.read(buf); if (r < 0) break; out.write(buf, 0, r); check(out.size() <= 512 * 1024) { "الملف أكبر من 512 ك.ب. أضف مجلده من «ملفاتي» ليقرأه الوكيل على أجزاء." } }
                 out.toByteArray()
             }
-            Attachment(name, text = SafFs.decode(b) ?: error("المرفقات المدعومة: الصور والملفات النصية."))
+            Attachment(name, text = SafFs.decode(b) ?: error("المرفقات المدعومة: الصور والفيديو والملفات النصية."))
         }
-    }) { attachments.add(it) }
+    }) { attachments.add(it) }.also { attaching++; it.invokeOnCompletion { attaching-- } }
+
+    /** Takes stills evenly across the whole video. The video itself is neither copied nor sent. */
+    private fun saveVideo(uri: Uri, name: String): Attachment {
+        val r = MediaMetadataRetriever()
+        try {
+            r.setDataSource(a, uri)
+            val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+            check(ms > 0) { "تعذّرت قراءة هذا الفيديو." }
+            val n = (ms / 500).toInt().coerceIn(1, FRAMES)
+            val at = List(n) { ms * (2 * it + 1) / (2 * n) }
+            val shots = at.mapNotNull { t ->
+                val b = r.getFrameAtTime(t * 1000, MediaMetadataRetriever.OPTION_CLOSEST) ?: r.getFrameAtTime(t * 1000) ?: return@mapNotNull null
+                val k = minOf(1f, 640f / maxOf(b.width, b.height))
+                val small = if (k < 1f) Bitmap.createScaledBitmap(b, (b.width * k).toInt().coerceAtLeast(1), (b.height * k).toInt().coerceAtLeast(1), true) else b
+                val f = File(a.filesDir, "attachments/${UUID.randomUUID()}.jpg").apply { parentFile!!.mkdirs() }
+                f.outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 72, it) }
+                if (small !== b) small.recycle()
+                b.recycle()
+                f.path to (t / 1000).toInt()
+            }
+            check(shots.isNotEmpty()) { "تعذّرت قراءة هذا الفيديو." }
+            return Attachment(name, path = shots.first().first, frames = shots.map { it.first }, times = shots.map { it.second }, seconds = ((ms + 500) / 1000).toInt())
+        } catch (e: IllegalStateException) { throw e } catch (_: RuntimeException) { error("تعذّرت قراءة هذا الفيديو.") } finally { r.release() }
+    }
 
     /** Decodes at reduced size, so a 50-megapixel photo never sits in memory whole. */
     private fun saveImage(uri: Uri, folder: String, max: Int): String {

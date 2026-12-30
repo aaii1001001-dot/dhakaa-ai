@@ -266,11 +266,13 @@ class LlmClient(base: OkHttpClient) {
                 used += m.content.length
                 if (m.role != "tool" || used < budget) keep += m
             }
+            // Stills are large, so only the newest message with a video sends them again.
+            val film = history.lastOrNull { m -> m.attachments.any { it.frames.isNotEmpty() } }
             var i = 0
             while (i < history.size) {
                 val m = history[i++]
                 when (m.role) {
-                    "user" -> out.put(JSONObject().put("role", "user").put("content", userContent(m)))
+                    "user" -> out.put(JSONObject().put("role", "user").put("content", userContent(m, m === film)))
                     "assistant" -> {
                         if (m.content.isBlank() && m.toolCalls == null) continue
                         val o = JSONObject().put("role", "assistant").put("content", m.content.ifEmpty { if (m.toolCalls != null) JSONObject.NULL else "" })
@@ -302,12 +304,19 @@ class LlmClient(base: OkHttpClient) {
             return JSONObject(c.toString()).put("function", JSONObject(f.toString()).put("arguments", "{}"))
         }
 
-        private fun userContent(m: Msg): Any {
+        private fun clock(s: Int) = "%d:%02d".format(java.util.Locale.US, s / 60, s % 60)
+
+        private fun userContent(m: Msg, film: Boolean): Any {
             val text = buildString {
                 append(m.content)
                 m.attachments.filter { it.text != null }.forEach { append("\n\n<file name=\"${it.name}\">\n${it.text}\n</file>") }
+                m.attachments.filter { it.frames.isNotEmpty() }.forEach { a ->
+                    append("\n\n<video name=\"${a.name}\" length=\"${clock(a.seconds)}\">\n")
+                    append(if (film) "You are watching it as ${a.frames.size} stills in order, attached below, taken at ${a.times.joinToString { clock(it) }}. Its sound is not available to you: say so if the answer depends on it." else "Its stills were shown to you earlier and are no longer attached.")
+                    append("\n</video>")
+                }
             }
-            val images = m.attachments.mapNotNull { a -> a.path?.let(::File)?.takeIf(File::exists) }
+            val images = m.attachments.flatMap { a -> if (a.frames.isEmpty() || film) a.files else emptyList() }.map(::File).filter(File::exists)
             if (images.isEmpty()) return text
             return JSONArray().apply {
                 if (text.isNotBlank()) put(JSONObject().put("type", "text").put("text", text))

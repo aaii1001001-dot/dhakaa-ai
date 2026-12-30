@@ -172,18 +172,68 @@ class CoreTest {
     @Test fun cloudFilesAreMadeWithoutAskingAndEditedInPlace() = runBlocking {
         val id = "A".repeat(20)
         fun file() = MockResponse().setBody("""{"id":"$id","name":"a.html","size":9,"url":"https://s.dev/f/$id/a.html"}""")
-        server.enqueue(call("save_cloud_file", """{"name":"a.html","content":"<b>1</b>"}""")); server.enqueue(file())
-        server.enqueue(call("edit_cloud_file", """{"id":"$id","old_text":"1","new_text":"2"}""")); server.enqueue(MockResponse().setBody("""{"content":"<b>1</b>"}""")); server.enqueue(file())
+        server.enqueue(call("save_cloud_file", """{"name":"a.html","content":"<b>1</b>"}""")); server.enqueue(file()); server.enqueue(MockResponse().setBody("""{"problems":["title too dark"],"seen":true}"""))
+        server.enqueue(call("edit_cloud_file", """{"id":"$id","old_text":"1","new_text":"2"}""")); server.enqueue(MockResponse().setBody("""{"content":"<b>1</b>"}""")); server.enqueue(file()); server.enqueue(MockResponse().setBody("""{"problems":[],"seen":true}"""))
         server.enqueue(text("done"))
         val ev = Ev()
         val tools = ToolRunner(SafFs(RuntimeEnvironment.getApplication().contentResolver, { emptyList() }, {}), db, http, Cloud(http, { server.url("/v1").toString() }, { "dev" }))
-        Runner(llm, tools, { BUILT_IN_AGENTS }) { "sys" }.run(agent("hermes"), ep(), emptyList(), ev)
+        Runner(llm, tools, { BUILT_IN_AGENTS }) { "sys" }.run(agent("hermes"), ep(), listOf(Msg(role = "user", content = "make a page")), ev)
         assertTrue(ev.asked.isEmpty())
+        // The model hears about the defect by itself, and the second look is clean.
+        assertTrue(ev.msgs[1].content, "- title too dark" in ev.msgs[1].content && "Fix the real problems" in ev.msgs[1].content)
+        assertTrue(ev.msgs[3].content.endsWith(REVIEW_OK))
         assertEquals(listOf("https://s.dev/f/$id/a.html"), cloudLinks(ev.msgs[1].content))
-        val r = List(6) { server.takeRequest() }
+        val r = List(8) { server.takeRequest() }
         assertEquals("/v1/files", r[1].path); assertEquals("dev", r[1].getHeader("X-Astry-Device"))
-        assertEquals("/v1/files/$id", r[3].path)
-        assertEquals("<b>2</b>", JSONObject(r[4].body.readUtf8()).getString("content"))
+        assertEquals("/v1/review", r[2].path); assertEquals(20, JSONObject(r[2].body.readUtf8()).getString("id").length)
+        assertEquals("/v1/files/$id", r[4].path)
+        assertEquals("<b>2</b>", JSONObject(r[5].body.readUtf8()).getString("content"))
+    }
+
+    /** A small MCP server: sessions, both answer formats, and three kinds of tool. */
+    private inner class FakeApp : okhttp3.mockwebserver.Dispatcher() {
+        val calls = java.util.Collections.synchronizedList(ArrayList<String>()); var session = "s1"
+        override fun dispatch(r: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+            if (r.getHeader("Authorization") != "Bearer good") return MockResponse().setResponseCode(401)
+            val o = JSONObject(r.body.readUtf8()); val id = o.optInt("id")
+            if (o.getString("method") != "initialize" && r.getHeader("Mcp-Session-Id") != session) return MockResponse().setResponseCode(404)
+            fun json(s: String) = MockResponse().setHeader("Content-Type", "application/json").setBody("""{"jsonrpc":"2.0","id":$id,"result":$s}""")
+            return when (o.getString("method")) {
+                "initialize" -> json("""{"protocolVersion":"2025-06-18","capabilities":{}}""").setHeader("Mcp-Session-Id", session)
+                "tools/list" -> json("""{"tools":[{"name":"get.issue","description":"d","inputSchema":{"type":"object","properties":{"n":{"type":"integer"}}},"annotations":{"readOnlyHint":true}},{"name":"make","inputSchema":{"type":"object"}},{"name":"drop","annotations":{"destructiveHint":true}}]}""")
+                "tools/call" -> { calls += o.getJSONObject("params").toString(); MockResponse().setHeader("Content-Type", "text/event-stream").setBody("event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"issue 7\"}]}}\n\n") }
+                else -> MockResponse().setResponseCode(202)
+            }
+        }
+    }
+
+    @Test fun connectedAppsWorkInARunAndAskBeforeChanging() = runBlocking {
+        val site = MockWebServer(); val fake = FakeApp(); site.dispatcher = fake
+        val app = Connection("a1", "Git", site.url("/mcp").toString())
+        assertTrue(assertThrows(java.io.IOException::class.java) { Mcp(http, app, "bad").connect() }.message!!.contains("المفتاح"))
+        val m = Mcp(http, app, "good").apply { connect() }
+        assertEquals(listOf(Risk.READ, Risk.CHANGE, Risk.DELETE), m.tools.map { it.risk })
+        assertEquals("a1_get_issue", m.tools[0].name)
+        fake.session = "s2" // the app forgot us: the next call opens a new session by itself
+        server.enqueue(call("a1_get_issue", """{"n":7}""")); server.enqueue(call("a1_make", "{}")); server.enqueue(text("ok"))
+        val ev = Ev(false)
+        val tools = ToolRunner(SafFs(RuntimeEnvironment.getApplication().contentResolver, { emptyList() }, {}), db, http)
+        Runner(llm, tools, { BUILT_IN_AGENTS }, { listOf(m) }) { "sys" }.run(agent("hermes"), ep(), emptyList(), ev)
+        assertEquals("issue 7", ev.msgs[1].content)
+        assertEquals(listOf("a1_make"), ev.asked); assertEquals(1, fake.calls.size)
+        assertTrue(fake.calls[0].contains("get.issue"))
+        assertTrue("a1_drop" in server.takeRequest().body.readUtf8())
+        site.shutdown()
+    }
+
+    @Test fun onlyTheNewestVideoSendsItsStills() {
+        val f = java.io.File.createTempFile("still", ".jpg").apply { writeText("x") }.path
+        val v = Attachment("a.mp4", f, frames = listOf(f, f), times = listOf(5, 65), seconds = 70)
+        val back = Attachment.parse(JSONObject(v.json().toString())); assertEquals(v, back)
+        val out = LlmClient.encode("s", listOf(Msg(1, "user", "one", attachments = listOf(v)), Msg(2, "user", "two", attachments = listOf(v))), "astry")
+        assertTrue(out.getJSONObject(1).get("content").toString().contains("no longer attached"))
+        val c = out.getJSONObject(2).getJSONArray("content")
+        assertEquals(3, c.length()); assertTrue(c.getJSONObject(0).getString("text").contains("0:05, 1:05") && c.getJSONObject(0).getString("text").contains("1:10"))
     }
 
     @Test fun databaseRoundTrip() {

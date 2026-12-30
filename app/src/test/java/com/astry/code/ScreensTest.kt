@@ -69,6 +69,15 @@ class ScreensTest {
         shot("7_chat")
     }
 
+    @Test fun appsPage() {
+        rule.runOnUiThread { vm.screen = Screen.SETTINGS }
+        rule.onNodeWithText("التطبيقات").performScrollTo().performClick()
+        shot("12_apps")
+        rule.onNodeWithText("تطبيق آخر").performClick()
+        rule.onNodeWithText("اربط").assertExists()
+        shot("13_apps_other")
+    }
+
     @Test fun cloudFileCards() {
         val id = "B".repeat(20)
         fun call(n: Int, name: String, args: String) = JSONArray().put(JSONObject().put("id", "$n").put("function", JSONObject().put("name", name).put("arguments", args)))
@@ -78,11 +87,12 @@ class ScreensTest {
                 Msg(1, "user", "سو لي لعبة وفيديو لها"),
                 Msg(2, "assistant", toolCalls = call(1, "save_cloud_file", "{\"name\":\"لعبة.html\"}")), Msg(3, "tool", page, toolCallId = "1"),
                 Msg(4, "assistant", toolCalls = call(2, "edit_cloud_file", "{\"id\":\"$id\"}")), Msg(5, "tool", page, toolCallId = "2"),
-                Msg(6, "assistant", toolCalls = call(3, "make_video", "{\"name\":\"promo\"}")), Msg(7, "tool", "Saved promo.mp4 (900 bytes)\nid: x\nurl: https://s.dev/f/${"C".repeat(20)}/promo.mp4", toolCallId = "3"),
+                Msg(6, "assistant", toolCalls = call(3, "make_video", "{\"name\":\"promo\"}")), Msg(7, "tool", "Saved promo.mp4 (900 bytes)\nid: x\nurl: https://s.dev/f/${"C".repeat(20)}/promo.mp4\n\n${com.astry.code.agent.REVIEW_OK}", toolCallId = "3"),
                 Msg(8, "assistant", "جاهزة. اللعبة تشتغل باللمس، والفيديو 8 ثوانٍ بدون صوت."),
             )
         }
         shot("11_cloud")
+        rule.onNodeWithText("راجعته ASTRY", substring = true).assertExists()
         rule.onAllNodesWithText("افتح").assertCountEquals(1) // one card for the page, although it was saved twice
         rule.onAllNodesWithText("تنزيل").assertCountEquals(2)
     }

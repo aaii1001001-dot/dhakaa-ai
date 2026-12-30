@@ -44,8 +44,10 @@
     "TOTAL_DAILY": "800",
     "FILES_DEVICE_DAILY": "100",
     "FILES_DAILY": "500",
-    "VIDEO_DEVICE_DAILY": "8",
-    "VIDEO_DAILY": "15"
+    "VIDEO_DEVICE_DAILY": "20",
+    "VIDEO_DAILY": "40",
+    "REVIEW_DEVICE_DAILY": "40",
+    "REVIEW_DAILY": "80"
   },
   "browser": {
     "binding": "BROWSER"

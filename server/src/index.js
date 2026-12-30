@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { fail, hash, json } from "./http.js";
-import { Files, readFile, saveFile, serveFile, takeUpload, video } from "./files.js";
+import { Files, readFile, review, saveFile, serveFile, takeUpload, video } from "./files.js";
 
 export { Files };
 
@@ -68,9 +68,12 @@ function repair(f) {
   return { name: /^[\w-]{1,64}$/.test(f?.name) ? f.name : "unknown", arguments: args };
 }
 
-function clean(messages, prompt) {
+const hasImage = (m) => Array.isArray(m?.content) && m.content.some((p) => p?.type === "image_url");
+
+function clean(messages, prompt, sees) {
   const out = messages.map((m) => {
     const o = { role: m.role, content: m.content ?? "" };
+    if (!sees && hasImage(m)) o.content = [...m.content.filter((p) => p?.type === "text").map((p) => p.text), "[Pictures were attached here, but you can't see them.]"].join("\n");
     if (m.tool_calls?.length) o.tool_calls = m.tool_calls.map((c) => ({ id: String(c?.id ?? ""), type: "function", function: repair(c?.function) }));
     if (m.tool_call_id) o.tool_call_id = m.tool_call_id;
     return o;
@@ -160,8 +163,10 @@ async function chat(request, env) {
   if (!Array.isArray(body?.messages) || !body.messages.length || !body.messages.every((m) => roles.includes(m?.role) && (m.tool_calls == null || Array.isArray(m.tool_calls)))) return fail(400, "صيغة الطلب غير صحيحة.");
   const tools = Array.isArray(body.tools) && body.tools.length ? body.tools : null;
   const model = models(env).find((m) => m.name === body.model) ?? models(env)[0];
+  const sees = !/gpt-oss|glm-4\.7|nemotron/i.test(model.id);
+  if (!sees && hasImage(body.messages.findLast((m) => m.role === "user"))) return fail(400, `${model.name} لا يرى الصور ولا الفيديو. اختر ${env.MODEL_NAME} ثم أعد الإرسال.`);
   const prompt = (env.SYSTEM_PROMPT ?? "").replaceAll("{name}", model.name).replaceAll("{base}", model.base ?? "an open model");
-  const messages = clean(body.messages, prompt);
+  const messages = clean(body.messages, prompt, sees);
   const size = textLength(messages, tools);
   if (size > MAX_TEXT) return fail(413, "المحادثة أكبر من حد النموذج. ابدأ محادثة جديدة.");
 
@@ -199,14 +204,16 @@ export default {
     if (request.method === "GET" && path === "") return json({ ok: true, model: env.MODEL_NAME });
     if (request.method === "GET" && path === "/v1/models") return json({ object: "list", data: models(env).map((m) => ({ id: m.name, object: "model", owned_by: "astry" })) });
     if (request.method === "POST" && path === "/v1/chat/completions") return chat(request, env);
-    if (request.method === "POST" && (path === "/v1/files" || path === "/v1/video")) {
+    if (request.method === "POST" && ["/v1/files", "/v1/video", "/v1/review"].includes(path)) {
       const film = path === "/v1/video";
       const { day, out } = film
         ? await limitsFor(request, "video:", number(env.VIDEO_DAILY, 15), number(env.VIDEO_DAILY, 15), number(env.VIDEO_DEVICE_DAILY, 8))
+        : path === "/v1/review"
+        ? await limitsFor(request, "review:", number(env.REVIEW_DAILY, 80), number(env.REVIEW_DAILY, 80), number(env.REVIEW_DEVICE_DAILY, 40))
         : await limitsFor(request, "file:", number(env.FILES_DAILY, 500), number(env.FILES_DAILY, 500), number(env.FILES_DEVICE_DAILY, 100));
       const quota = env.QUOTA.get(env.QUOTA.idFromName("all"));
-      if (await quota.take(day, 1, out)) return fail(429, film ? `انتهى حد الفيديوهات لهذا اليوم. ${RENEW}.` : `انتهى حد الملفات السحابية لهذا اليوم. ${RENEW}.`);
-      const r = await (film ? video : saveFile)(request, env).catch((e) => { console.error("file error:", String(e?.message ?? e).slice(0, 300)); return fail(502, "تعذّر تنفيذ العملية الآن. أعد المحاولة."); });
+      if (await quota.take(day, 1, out)) return fail(429, film ? `انتهى حد الفيديوهات لهذا اليوم. ${RENEW}.` : path === "/v1/review" ? `انتهى حد المراجعات لهذا اليوم. ${RENEW}.` : `انتهى حد الملفات السحابية لهذا اليوم. ${RENEW}.`);
+      const r = await (film ? video : path === "/v1/review" ? review : saveFile)(request, env).catch((e) => { console.error("file error:", String(e?.message ?? e).slice(0, 300)); return fail(502, "تعذّر تنفيذ العملية الآن. أعد المحاولة."); });
       // Only a server fault is refunded: a film whose code failed still used browser time.
       if (r.status >= 500) await quota.refund(day, 1, out);
       return r;

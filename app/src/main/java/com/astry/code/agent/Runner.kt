@@ -7,9 +7,12 @@ import com.astry.code.data.str
 import com.astry.code.llm.Endpoint
 import com.astry.code.llm.LlmClient
 import com.astry.code.llm.parseArgs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 data class Approval(val agent: Agent, val tool: Tool, val args: JSONObject)
@@ -22,13 +25,16 @@ interface RunEvents {
 }
 
 /** The agent loop: ask the model, run the tools it calls, feed results back, repeat until it answers. */
-class Runner(private val llm: LlmClient, private val tools: ToolRunner, private val agents: () -> List<Agent>, private val system: suspend (Agent) -> String) {
+class Runner(private val llm: LlmClient, private val tools: ToolRunner, private val agents: () -> List<Agent>, private val apps: () -> List<Mcp> = { emptyList() }, private val system: suspend (Agent) -> String) {
 
     suspend fun run(agent: Agent, endpoint: Endpoint, start: List<Msg>, ev: RunEvents, nested: Boolean = false): Msg {
         val history = start.toMutableList()
         // One level of delegation only, so agents can't call each other in circles.
         val allowed = if (nested) agent.tools - "ask_agent" - "save_memory" else agent.tools
-        val schemas = toolSchemas(allowed)
+        // An agent limited to reading gets only the reading tools of the connected apps.
+        val linked = apps().flatMap { m -> m.tools.filter { it.risk == Risk.READ || "save_cloud_file" in agent.tools }.map { it to m } }.associateBy { it.first.name }
+        val schemas = toolSchemas(allowed, linked.values.map { it.first })
+        val reviews = HashMap<String, Int>()
         val prompt = system(agent)
         var broken = 0
         repeat(MAX_STEPS) {
@@ -37,27 +43,49 @@ class Runner(private val llm: LlmClient, private val tools: ToolRunner, private 
             val calls = reply.toolCalls.objects()
             if (calls.isEmpty()) return reply
             broken = if (calls.any { args(it) != null }) 0 else broken + 1
-            val quick = calls.all { TOOL[it.getJSONObject("function").getString("name")]?.risk == Risk.READ }
-            val results = if (quick) coroutineScope { calls.map { c -> async { exec(agent, endpoint, c, allowed, ev) } }.awaitAll() }
-            else calls.map { exec(agent, endpoint, it, allowed, ev) }
+            val quick = calls.all { it.getJSONObject("function").getString("name").let { n -> TOOL[n] ?: linked[n]?.first }?.risk == Risk.READ }
+            val results = if (quick) coroutineScope { calls.map { c -> async { exec(agent, endpoint, c, allowed, linked, ev) } }.awaitAll() }
+            else reviewed(calls.map { exec(agent, endpoint, it, allowed, linked, ev) }, reviews)
             results.forEach { ev.onMessage(it); history += it }
             if (broken == 3) return Msg(role = "assistant", error = "لم يستطع النموذج إكمال طلب الأداة بعد 3 محاولات. اطلب العمل على أجزاء أصغر، أو اختر نموذجاً أقوى مثل ASTRY Pro.").also { ev.onMessage(it) }
         }
         return Msg(role = "assistant", error = "وصل الوكيل إلى حد $MAX_STEPS خطوة. اكتب «أكمل» ليتابع.").also { ev.onMessage(it) }
     }
 
+    /** Looks at every page and film just made or changed, once per step, so the model hears about defects before the user sees them. */
+    private suspend fun reviewed(results: List<Msg>, times: HashMap<String, Int>): List<Msg> {
+        val out = results.toMutableList()
+        val last = LinkedHashMap<String, Int>()
+        results.forEachIndexed { i, m -> if (m.toolName in MAKERS) cloudLinks(m.content).forEach { last[it] = i } }
+        for ((link, i) in last) {
+            val n = times.merge(link.substringBeforeLast('/'), 1, Int::plus)!!
+            if (n > MAX_REVIEWS) continue
+            val r = tools.review(link) ?: continue
+            val next = when {
+                "\n- " !in r -> ""
+                n < MAX_REVIEWS -> "\nFix the real problems now, then answer. Ignore a line that is wrong or intended."
+                else -> "\nThis was the last review. Tell the user plainly about anything still wrong."
+            }
+            out[i] = out[i].copy(content = out[i].content + "\n\n" + r + next)
+        }
+        return out
+    }
+
     private fun args(call: JSONObject): JSONObject? = parseArgs(call.getJSONObject("function").getString("arguments").ifBlank { "{}" })
 
-    private suspend fun exec(agent: Agent, endpoint: Endpoint, call: JSONObject, allowed: Set<String>, ev: RunEvents): Msg {
+    private suspend fun exec(agent: Agent, endpoint: Endpoint, call: JSONObject, allowed: Set<String>, linked: Map<String, Pair<Tool, Mcp>>, ev: RunEvents): Msg {
         val f = call.getJSONObject("function")
         val name = f.getString("name")
         val args = args(call)
-        val tool = TOOL[name]
+        val tool = TOOL[name] ?: linked[name]?.first
         val out = when {
-            tool == null || name !in allowed -> "Error: tool '$name' is not available to you."
+            tool == null || (name !in allowed && name !in linked) -> "Error: tool '$name' is not available to you."
             args == null -> "Error: this call arrived incomplete, so nothing was done. Send it again. If it was cut off for its length, first save a shorter working version, then extend it with several edits."
             tool.risk >= Risk.CHANGE && !ev.approve(Approval(agent, tool, args)) -> "The user declined this action. Do not retry it; ask what they want instead."
             name == "ask_agent" -> delegate(endpoint, args, ev)
+            name in linked -> withContext(Dispatchers.IO) {
+                try { linked.getValue(name).second.call(name, args) } catch (e: CancellationException) { throw e } catch (e: Exception) { "Error: ${e.message ?: e.javaClass.simpleName}" }
+            }
             else -> tools.run(name, args)
         }
         return Msg(role = "tool", content = out, toolCallId = call.getString("id"), toolName = name)
@@ -81,5 +109,5 @@ class Runner(private val llm: LlmClient, private val tools: ToolRunner, private 
         }
     }
 
-    private companion object { const val MAX_STEPS = 40 }
+    private companion object { const val MAX_STEPS = 40; const val MAX_REVIEWS = 3; val MAKERS = setOf("save_cloud_file", "edit_cloud_file", "make_video") }
 }

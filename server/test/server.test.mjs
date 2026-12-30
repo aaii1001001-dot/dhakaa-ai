@@ -15,6 +15,7 @@ export class AI extends WorkerEntrypoint {
     const last = JSON.stringify(input.messages.at(-1).content);
     if (last.includes("QUOTA")) throw new Error("4006: you have used up your daily free allocation of 10,000 neurons");
     if (last.includes("FLAKY") && !globalThis.tried) { globalThis.tried = true; throw new Error("something odd"); }
+    if (last.includes("List only defects")) return { choices: [{ message: { content: last.includes("six stills") ? "OK" : "- Title is dark on dark" + (last.includes("GOAL") ? " (goal seen)" : "") } }] };
     if (last.includes("PAID")) throw new Error("5035: This model requires a Workers Paid plan");
     const events = last.includes("OLD") ? [{ response: "مر" }, { response: "حبا" }, { response: "", usage: {} }]
       : [{ model, choices: [{ index: 0, delta: { content: JSON.stringify({ model, input }) } }] }, { model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }];
@@ -26,13 +27,21 @@ export class AI extends WorkerEntrypoint {
 }
 // Does what the real render page does at the end: posts the film, or the error, to the address it was given.
 export class Browser extends WorkerEntrypoint {
-  async quickAction(action, { html }) {
+  async quickAction(action, { html, url: page }) {
+    if (action === "snapshot") {
+      if (!globalThis.busy) { globalThis.busy = true; return new Response("slow down", { status: 429 }); }
+      const probed = await (await this.env.SERVER.fetch(page)).text();
+      if (!/<head><script>\\(function probe/.test(probed)) return new Response("no probe", { status: 500 });
+      const report = btoa(encodeURIComponent(JSON.stringify(["JavaScript error: x"])));
+      return Response.json({ success: true, result: { screenshot: btoa("jpeg"), content: '<i id="astry-probe" data-report="' + report + '"></i>' } });
+    }
     const [, scene, target] = /\\)\\((\\{.*\\}),(".*")\\)<\\/script>$/s.exec(html);
     const code = JSON.parse(scene).code;
     if (code.includes("SLOW")) return new Response("timeout", { status: 422 });
     const bad = code.includes("BAD");
     const url = JSON.parse(target) + "&kind=" + (bad ? "error" : "video");
     const send = () => this.env.SERVER.fetch(url, { method: "POST", body: bad ? "ReferenceError: nope" : new Uint8Array(2_000_000).fill(7) });
+    if (!bad) await this.env.SERVER.fetch(JSON.parse(target) + "&kind=sheet", { method: "POST", body: "sheet" });
     const first = await send(), second = await send();
     return new Response(first.status + " " + second.status);
   }
@@ -45,7 +54,7 @@ before(async () => {
       name: "server", modules: [{ type: "ESModule", path: "index.js", contents: src }], compatibilityDate: "2026-06-01",
       durableObjects: { QUOTA: { className: "Quota", useSQLite: true }, FILES: { className: "Files", useSQLite: true } },
       serviceBindings: { AI: { name: "fake", entrypoint: "AI" }, BROWSER: { name: "fake", entrypoint: "Browser" } },
-      bindings: { MODEL: "@cf/google/gemma-4-26b-a4b-it", MODEL_NAME: "ASTRY Nova 1.0", SYSTEM_PROMPT: "OWNER {name} on {base}", MODEL_BASE: "B1", PRO_NAME: "ASTRY Pro 1.0", PRO_MODEL: "@cf/openai/gpt-oss-120b", PRO_BASE: "B2", VIDEO_DEVICE_DAILY: "3", DEVICE_DAILY: "3", IP_DAILY: "5", TOTAL_DAILY: "16" },
+      bindings: { MODEL: "@cf/google/gemma-4-26b-a4b-it", MODEL_NAME: "ASTRY Nova 1.0", SYSTEM_PROMPT: "OWNER {name} on {base}", MODEL_BASE: "B1", PRO_NAME: "ASTRY Pro 1.0", PRO_MODEL: "@cf/openai/gpt-oss-120b", PRO_BASE: "B2", VIDEO_DEVICE_DAILY: "3", BROWSER_WAIT: "1", DEVICE_DAILY: "3", IP_DAILY: "5", TOTAL_DAILY: "16" },
     },
     { name: "fake", modules: [{ type: "ESModule", path: "fake.js", contents: FAKE }], compatibilityDate: "2026-06-01", serviceBindings: { SERVER: "server" } },
   ] }));
@@ -163,4 +172,22 @@ test("renders a film once, streams parts of it, and reports a scene's error", as
   assert.match((await (await post("/v1/video", { code: "function draw(){ SLOW }" })).json()).error.message, /in time/);
   assert.equal((await post("/v1/video", { code: "function draw(){}" })).status, 429);
   assert.equal((await mf.dispatchFetch(`http://x/upload/${r.id}?token=x&kind=video`, { method: "POST", body: "x" })).status, 403);
+});
+
+test("reviews a page and a film, for their owner only", async () => {
+  const page = await (await post("/v1/files", { name: "a.html", content: "<!doctype html><html><head><title>x</title></head><body>hi</body></html>" })).json();
+  const r = await (await post("/v1/review", { id: page.id, goal: "GOAL" })).json(); // the first, busy answer is tried again
+  assert.deepEqual(r, { problems: ["JavaScript error: x", "Title is dark on dark (goal seen)"], seen: true });
+  assert.equal((await post("/v1/review", { id: page.id }, "other-device")).status, 404);
+  assert.doesNotMatch(await (await mf.dispatchFetch(page.url)).text(), /probe/);
+  const film = await (await post("/v1/video", { code: "function draw(){}" }, "film-device")).json();
+  assert.deepEqual(await (await post("/v1/review", { id: film.id }, "film-device")).json(), { problems: [], seen: true });
+});
+
+test("a model that can't see says so, and skips older pictures", async () => {
+  const pic = { role: "user", content: [{ type: "text", text: "look" }, { type: "image_url", image_url: { url: "data:," } }] };
+  const o = { ip: "2.0.0.7", model: "ASTRY Pro 1.0" };
+  const no = await ask("", { ...o, messages: [pic] });
+  assert.equal(no.status, 400);
+  assert.match((await no.json()).error.message, /ASTRY Nova 1.0/);
 });

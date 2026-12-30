@@ -61,6 +61,7 @@ class Settings(ctx: Context, private val vault: Vault = Vault()) {
     /** When off, agents work in the cloud only and are not even told about the phone file tools. */
     var phoneFiles get() = p.getBoolean("phoneFiles", false); set(v) = p.edit().putBoolean("phoneFiles", v).apply()
     /** Agents saved before 1.2 don't list the cloud tools; they are given them once. */
+    var reviewAdded get() = p.getBoolean("reviewAdded", false); set(v) = p.edit().putBoolean("reviewAdded", v).apply()
     var cloudAdded get() = p.getBoolean("cloudAdded", false); set(v) = p.edit().putBoolean("cloudAdded", v).apply()
 
     fun model(provider: String) = s("model_$provider", if (provider == "astry") com.astry.code.llm.ASTRY_MODEL else "")
@@ -68,6 +69,10 @@ class Settings(ctx: Context, private val vault: Vault = Vault()) {
     fun key(provider: String): String = s("key_$provider").let { if (it.isEmpty()) "" else vault.open(it).orEmpty() }
     fun hasKey(provider: String) = s("key_$provider").isNotEmpty()
     fun setKey(provider: String, k: String) = put("key_$provider", if (k.isEmpty()) "" else vault.seal(k))
+
+    var connections: List<com.astry.code.agent.Connection>
+        get() = runCatching { org.json.JSONArray(s("connections")).objects().map(com.astry.code.agent.Connection::parse) }.getOrDefault(emptyList())
+        set(v) = put("connections", org.json.JSONArray(v.map { it.json() }).toString())
 
     var roots: List<String>
         get() = s("roots").split('\n').filter { it.isNotEmpty() }

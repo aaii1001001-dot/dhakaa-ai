@@ -18,6 +18,12 @@ async function film(scene, target) {
     if (typeof draw !== "function") throw new Error("draw is not a function");
     const encoder = await HME.createH264MP4WorkerEncoder({ width, height, frameRate: fps });
     const total = Math.round(seconds * fps);
+    // Six moments of the film side by side, so it can be looked at without playing it.
+    const sheet = document.createElement("canvas");
+    const cell = 360 / Math.max(width, height);
+    sheet.width = Math.round(width * cell) * 3;
+    sheet.height = Math.round(height * cell) * 2;
+    const moments = [0, 1, 2, 3, 4, 5].map((k) => Math.floor(((k + 0.5) * total) / 6));
     const start = Date.now();
     for (let i = 0; i < total; i++) {
       ctx.reset();
@@ -26,8 +32,11 @@ async function film(scene, target) {
       ctx.fillStyle = "#fff";
       await draw(ctx, i / fps, width, height, seconds);
       await encoder.addFrame(canvas);
+      const k = moments.indexOf(i);
+      if (k >= 0) sheet.getContext("2d").drawImage(canvas, (k % 3) * (sheet.width / 3), Math.floor(k / 3) * (sheet.height / 2), sheet.width / 3, sheet.height / 2);
       if (Date.now() - start > 80000) throw new Error(`too slow: ${i + 1} of ${total} frames in 80 seconds. Simplify the drawing.`);
     }
+    await send("sheet", await new Promise((ok) => sheet.toBlob(ok, "image/jpeg", 0.8)));
     await send("video", new Blob([await encoder.finalize()]));
   } catch (e) {
     await send("error", String((e && e.stack) || e).slice(0, 1200));

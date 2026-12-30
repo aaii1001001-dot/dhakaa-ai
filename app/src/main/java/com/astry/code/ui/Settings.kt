@@ -146,7 +146,7 @@ fun SettingsScreen(vm: AppVm) {
     val back = { if (page.isEmpty()) vm.screen = Screen.HOME else page = "" }
     BackHandler(!vm.drawer, back)
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal = 14.dp)) {
-        TopBar(when (page) { "memory" -> "الذاكرة"; "system" -> "برومبت النظام"; "licenses" -> "التراخيص"; else -> "الإعدادات" }, back)
+        TopBar(when (page) { "memory" -> "الذاكرة"; "system" -> "برومبت النظام"; "licenses" -> "التراخيص"; "apps" -> "التطبيقات"; else -> "الإعدادات" }, back)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             when (page) {
                 "memory" -> {
@@ -156,6 +156,7 @@ fun SettingsScreen(vm: AppVm) {
                     else Group { vm.memories.forEach { m -> RowItem(m.text, trailing = { RoundBtn(Icons.Outlined.Delete, "حذف", tint = Dim) { vm.deleteMemory(m) } }) } }
                 }
                 "system" -> SystemPromptPage(vm)
+                "apps" -> AppsPage(vm)
                 "licenses" -> {
                     val text by produceState("") { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ctx.assets.open("licenses.txt").bufferedReader().readText() } }
                     Text(text, Modifier.padding(8.dp), color = Dim, fontSize = 12.5.sp, lineHeight = 19.sp)
@@ -170,6 +171,7 @@ fun SettingsScreen(vm: AppVm) {
                         RowItem("النموذج", vm.model.ifEmpty { "لم تختر نموذجاً" }, Icons.Outlined.AutoAwesome) { vm.modelSheet = true; if (vm.models.isEmpty()) vm.loadModels() }
                         RowItem("المزود والمفتاح", vm.provider.name, Icons.Outlined.Key) { vm.providerSheet = true }
                         RowItem("برومبت النظام", if (vm.systemPrompt.isEmpty()) "غير مكتوب" else vm.systemPrompt.lineSequence().first(), Icons.Outlined.Terminal) { page = "system" }
+                        RowItem("التطبيقات", if (vm.connections.isEmpty()) "اربط GitHub وغيره بالوكلاء" else vm.connections.joinToString("، ") { it.name }, Icons.Outlined.Extension) { page = "apps" }
                         RowItem("الوكلاء", "${vm.agents.size} وكيلاً", Icons.Outlined.Groups) { vm.screen = Screen.AGENTS }
                         RowItem("الذاكرة", "ما يتذكره الوكلاء عنك", Icons.Outlined.Psychology) { page = "memory" }
                     }
@@ -185,6 +187,46 @@ fun SettingsScreen(vm: AppVm) {
                     }
                 }
             }
+        }
+    }
+}
+
+private class AppKind(val name: String, val url: String, val help: String, val site: String)
+
+private val APP_KINDS = listOf(
+    AppKind("GitHub", "https://api.githubcopilot.com/mcp/", "أنشئ Personal access token من GitHub واختر المستودعات والصلاحيات التي تريدها فقط، ثم الصقه هنا.", "https://github.com/settings/personal-access-tokens/new"),
+    AppKind("Zapier", "", "من Zapier أنشئ MCP Server وأضف إليه تطبيقاتك، مثل Gmail وGoogle Sheets، ثم انسخ رابطه إلى هنا. المفتاح مطلوب فقط إذا أعطاك Zapier مفتاحاً منفصلاً.", "https://mcp.zapier.com"),
+    AppKind("تطبيق آخر", "", "أي تطبيق يعطيك رابط MCP (HTTP) مع مفتاح أو بدونه. التطبيقات التي تطلب تسجيل الدخول من المتصفح غير مدعومة بعد.", ""),
+)
+
+@Composable
+private fun AppsPage(vm: AppVm) {
+    val ctx = LocalContext.current
+    var kind by remember { mutableStateOf(APP_KINDS.first()) }
+    var name by remember(kind) { mutableStateOf(if (kind === APP_KINDS.last()) "" else kind.name) }
+    var url by remember(kind) { mutableStateOf(kind.url) }
+    var key by remember(kind) { mutableStateOf("") }
+    var error by remember(kind) { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { vm.checkApps() }
+    Text("اربط تطبيقاتك ليستخدمها الوكلاء من المحادثة. أي إجراء يغيّر شيئاً يحتاج موافقتك، إلا إذا فعّلت «يشتغل وحده».", Modifier.padding(8.dp), color = Dim, fontSize = 14.sp, lineHeight = 22.sp)
+    if (vm.connections.isNotEmpty()) Group {
+        vm.connections.forEach { c ->
+            RowItem(c.name, vm.appErrors[c.id] ?: vm.appTools[c.id]?.let { "متصل · $it أداة" } ?: "جارٍ الاتصال…", Icons.Outlined.Extension, trailing = { RoundBtn(Icons.Outlined.Delete, "فصل ${c.name}", tint = Dim) { vm.unlink(c) } })
+        }
+    }
+    Section("ربط تطبيق جديد")
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { APP_KINDS.forEach { k -> PillBtn(k.name, Modifier.semantics { selected = k === kind }, color = if (k === kind) Pearl else CardHigh) { kind = k } } }
+        Text(kind.help, Modifier.padding(horizontal = 8.dp), color = Dim, fontSize = 13.5.sp, lineHeight = 21.sp)
+        if (kind.site.isNotEmpty()) PillBtn("افتح ${kind.name}", Modifier.fillMaxWidth(), Icons.AutoMirrored.Outlined.OpenInNew, solid = false) { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(kind.site))) } }
+        if (kind === APP_KINDS.last()) Field(name, { name = it }, "اسم التطبيق")
+        if (kind.url.isEmpty()) Field(url, { url = it }, "رابط MCP", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
+        Field(key, { key = it }, if (kind.url.isEmpty()) "المفتاح (اختياري)" else "المفتاح", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), transform = PasswordVisualTransformation())
+        Text("يُشفَّر المفتاح ويبقى في هذا الهاتف، ولا يُرسل إلا إلى التطبيق نفسه.", Modifier.padding(horizontal = 8.dp), color = Dim, fontSize = 13.sp)
+        error?.let { Text(it, Modifier.padding(horizontal = 8.dp), color = Red, fontSize = 14.sp) }
+        PillBtn(if (vm.linking) "جارٍ الربط…" else "اربط", Modifier.fillMaxWidth(), enabled = !vm.linking && url.isNotBlank() && (kind.url.isEmpty() || key.isNotBlank())) {
+            error = null
+            vm.link(name, url, key) { why -> if (why == null) { key = ""; vm.toast = "تم ربط $name" } else error = why }
         }
     }
 }

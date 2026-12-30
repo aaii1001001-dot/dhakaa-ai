@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { fail, hash, json } from "./http.js";
 import { renderPage } from "./render.js";
+import { look, withProbe } from "./review.js";
 
 const MAX_TEXT_FILE = 2_000_000; // bytes
 const MAX_VIDEO = 24_000_000; // bytes
@@ -47,12 +48,17 @@ export class Files extends DurableObject {
   async receive(token, kind, bytes) {
     const want = await this.ctx.storage.get("token");
     if (!want || want !== token) return false;
+    if (kind === "sheet") {
+      if (bytes.length < 1_000_000) await this.ctx.storage.put("sheet", bytes);
+      return true;
+    }
     await this.ctx.storage.delete("token");
     if (kind === "error") await this.ctx.storage.put("error", new TextDecoder().decode(bytes.slice(0, 1500)));
     else await this.save(await this.meta(), bytes);
     return true;
   }
 
+  async sheet() { return (await this.ctx.storage.get("sheet")) ?? null; }
   async outcome() { return { meta: await this.meta(), error: await this.ctx.storage.get("error") }; }
   async alarm() { await this.ctx.storage.deleteAll(); }
 }
@@ -103,14 +109,17 @@ export async function readFile(request, env, id) {
 export async function serveFile(request, env, id) {
   const f = goodId(id) ? await stub(env, id).read() : null;
   if (!f) return new Response("الملف غير موجود أو انتهت مدته.", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
-  const { meta, bytes } = f;
+  const { meta } = f;
+  const { searchParams } = new URL(request.url);
+  let { bytes } = f;
+  if (searchParams.has("probe") && extension(meta.name) === "html") bytes = new TextEncoder().encode(withProbe(new TextDecoder().decode(bytes)));
   const headers = new Headers({
     "content-type": TYPES[extension(meta.name)] ?? "application/octet-stream",
     "cache-control": "no-cache", "x-robots-tag": "noindex, nofollow", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "accept-ranges": "bytes",
     // Pages may be games or tools, but never a form that collects someone's details.
     "content-security-policy": "form-action 'none'; frame-ancestors 'none'",
   });
-  if (new URL(request.url).searchParams.has("download")) headers.set("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(meta.name)}`);
+  if (searchParams.has("download")) headers.set("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(meta.name)}`);
   const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") ?? "");
   let part = bytes;
   let status = 200;
@@ -129,6 +138,41 @@ export async function serveFile(request, env, id) {
 const clamp = (v, low, high, fallback) => Math.min(high, Math.max(low, Number.isFinite(Number(v)) && v != null ? Number(v) : fallback));
 const even = (v) => Math.round(v / 2) * 2;
 
+/** The free plan starts one browser action every 10 seconds, so a refusal is worth one more try. */
+async function browse(env, action, options) {
+  const r = await env.BROWSER.quickAction(action, options);
+  if (r.status !== 429) return r;
+  await r.body?.cancel();
+  await new Promise((ok) => setTimeout(ok, Number(env.BROWSER_WAIT ?? 10_500)));
+  return env.BROWSER.quickAction(action, options);
+}
+
+/** Opens a page (or takes the stills of a film) and says what is visibly wrong with it. */
+export async function review(request, env) {
+  if (!env.BROWSER) return fail(501, "This server has no browser");
+  const body = await request.json().catch(() => null);
+  const file = goodId(body?.id) ? stub(env, body.id) : null;
+  const meta = file && (await file.meta());
+  if (!meta?.size || meta.owner !== (await owner(request))) return fail(404, "No cloud file with this id. It may have expired.");
+  const ext = extension(meta.name);
+  const goal = String(body.goal ?? "").slice(0, 600);
+  if (ext === "mp4") {
+    const sheet = await file.sheet();
+    return sheet ? json(await look(env, "video", goal, sheet)) : fail(400, "This video has no stills to look at");
+  }
+  if (ext !== "html") return fail(400, "Only html and mp4 files can be reviewed");
+  const r = await browse(env, "snapshot", {
+    url: `${link(request, body.id, meta.name)}?probe=1`, viewport: { width: 360, height: 740 }, waitForSelector: { selector: "#astry-probe", timeout: 15_000 },
+    screenshotOptions: { type: "jpeg", quality: 75 }, actionTimeout: 40_000,
+  });
+  if (!r.ok) {
+    console.error("review:", r.status, (await r.text()).slice(0, 300));
+    return r.status === 429 ? fail(429, "The browser is busy or its free minutes are over for today") : fail(422, "The page did not finish loading. Look for an endless loop or a script that blocks it.");
+  }
+  const { result } = await r.json();
+  return json(await look(env, "page", goal, Uint8Array.from(atob(result.screenshot.replace(/^data:[^,]*,/, "")), (c) => c.charCodeAt(0)), result.content));
+}
+
 /** Draws a film frame by frame in a cloud browser, which encodes it and uploads the MP4 back here. */
 export async function video(request, env) {
   if (!env.BROWSER) return fail(501, "This server has no browser to render videos");
@@ -145,7 +189,7 @@ export async function video(request, env) {
   const file = stub(env, id);
   await file.expect({ name, owner: await owner(request) }, token);
   const html = renderPage(scene, `${new URL(request.url).origin}/upload/${id}?token=${token}`);
-  const r = await env.BROWSER.quickAction("content", { html, waitForSelector: { selector: "#done", timeout: 100_000 }, actionTimeout: 110_000 });
+  const r = await browse(env, "content", { html, waitForSelector: { selector: "#done", timeout: 100_000 }, actionTimeout: 110_000 });
   const note = r.ok ? "" : (await r.text()).slice(0, 300);
   if (r.ok) await r.body?.cancel();
   const { meta, error } = await file.outcome();
