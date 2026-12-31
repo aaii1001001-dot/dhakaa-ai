@@ -70,7 +70,7 @@ class Mcp(http: OkHttpClient, val app: Connection, private val key: String) {
     /** Opens a session and learns the app's tools. */
     @Synchronized fun connect() {
         session = null; version = null
-        val r = ask("initialize", JSONObject().put("protocolVersion", "2025-06-18").put("capabilities", JSONObject()).put("clientInfo", JSONObject().put("name", "ASTRYcode").put("version", BuildConfig.VERSION_NAME)))
+        val r = ask("initialize", JSONObject().put("protocolVersion", "2025-06-18").put("capabilities", JSONObject()).put("clientInfo", JSONObject().put("name", "ASTRY").put("version", BuildConfig.VERSION_NAME)))
         version = r.str("protocolVersion")
         post(JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"), null)
         val all = ArrayList<JSONObject>()

@@ -75,6 +75,7 @@ import com.astry.code.agent.describe
 import com.astry.code.data.Attachment
 import com.astry.code.data.Chat
 import com.astry.code.data.Msg
+import com.astry.code.data.Project
 import com.astry.code.data.objects
 import com.astry.code.data.str
 import kotlinx.coroutines.delay
@@ -87,6 +88,13 @@ import java.time.ZoneId
 @Composable
 fun AstryApp(vm: AppVm) {
     var voice by rememberSaveable { mutableStateOf(false) }
+    var saving by remember { mutableStateOf<Chat?>(null) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { u -> val c = saving; saving = null; if (u != null && c != null) vm.export(c, u) }
+    LaunchedEffect(vm.exporting) {
+        val c = vm.exporting ?: return@LaunchedEffect
+        saving = c; vm.exporting = null
+        try { save.launch(c.title.replace(Regex("[\\\\/:*?\"<>|\\n]"), " ").trim().take(50) + ".md") } catch (_: android.content.ActivityNotFoundException) { vm.toast = "لا يوجد مدير ملفات في هذا الهاتف." }
+    }
     val mic = rememberMic({ vm.toast = "المحادثة الصوتية تحتاج إذن الميكروفون." }) { voice = true }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AnimatedContent(vm.screen, transitionSpec = { (fadeIn(tween(220)) + scaleIn(tween(220), .97f)) togetherWith fadeOut(tween(120)) }, label = "screen") { s ->
@@ -99,6 +107,7 @@ fun AstryApp(vm: AppVm) {
         }
         AnimatedVisibility(vm.drawer, enter = slideInHorizontally(tween(280)) { it / 3 } + fadeIn(tween(220)), exit = slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(180))) { Drawer(vm) }
         if (voice) VoiceMode(vm) { voice = false }
+        vm.preview?.let { u -> androidx.compose.runtime.key(u) { Preview(vm, u) } }
         vm.toast?.let { t ->
             LaunchedEffect(t) { delay(4000); if (vm.toast == t) vm.toast = null }
             Text(t, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(16.dp).clip(RoundedCornerShape(18.dp)).background(Pearl).clickable { vm.toast = null }.padding(18.dp, 12.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = Color.Black)
@@ -151,6 +160,7 @@ private fun HomeBar(vm: AppVm, empty: Boolean) {
                 MenuRow("محادثة جديدة", Icons.Outlined.EditNote) { menu = false; vm.newChat() }
                 MenuRow("تغيير الوكيل", Icons.Outlined.Groups) { menu = false; vm.screen = Screen.AGENTS }
                 if (chat != null) {
+                    MenuRow("تصدير المحادثة", Icons.Outlined.FileDownload) { menu = false; vm.exporting = chat }
                     MenuRow("إعادة التسمية", Icons.Outlined.DriveFileRenameOutline) { menu = false; rename = true }
                     MenuRow("حذف المحادثة", Icons.Outlined.Delete, Red) { menu = false; delete = true }
                 }
@@ -203,6 +213,7 @@ private fun Greeting(vm: AppVm) {
             Avatar(vm.agent, 56.dp)
             Text(if (vm.userName.isEmpty()) hello else "$hello يا ${vm.userName}", fontSize = 22.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold)
         }
+        vm.projects.firstOrNull { it.id == vm.chatProject }?.let { p -> Text("\u200Fمشروع: ${p.name}", color = Ice, fontSize = 14.sp) }
         Text("أنا ${vm.agent.name}. ${vm.agent.role}.", color = Dim, fontSize = 16.sp, lineHeight = 26.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Chip("وش تقدر تسوي؟", Icons.AutoMirrored.Outlined.Chat) { vm.send("وش تقدر تسوي لي؟ عطني أمثلة قصيرة.") }
@@ -300,7 +311,7 @@ private fun ChatList(vm: AppVm) {
     LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(18.dp, 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         itemsIndexed(shown, contentType = { _, m -> m.role }) { i, m ->
             when (m.role) {
-                "user" -> UserMsg(m)
+                "user" -> UserMsg(vm, m)
                 "assistant" -> AssistantMsg(vm, m, results, last = i == shown.lastIndex && i > lastUser)
             }
         }
@@ -316,11 +327,26 @@ private fun ChatList(vm: AppVm) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun UserMsg(m: Msg) {
+private fun UserMsg(vm: AppVm, m: Msg) {
     val ctx = LocalContext.current
+    var menu by remember { mutableStateOf(false) }
+    var edit by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
         if (m.attachments.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 6.dp), Arrangement.spacedBy(8.dp)) { m.attachments.forEach { AttachmentChip(it, null) } }
-        if (m.content.isNotEmpty()) Text(m.content, Modifier.padding(end = 40.dp).clip(RoundedCornerShape(22.dp)).background(CardHigh).combinedClickable(onLongClickLabel = "نسخ", onLongClick = { ctx.copy(m.content) }) {}.padding(16.dp, 11.dp), fontSize = 16.sp, lineHeight = 26.sp)
+        if (m.content.isNotEmpty()) Box {
+            Text(m.content, Modifier.padding(end = 40.dp).clip(RoundedCornerShape(22.dp)).background(CardHigh).combinedClickable(onLongClickLabel = "خيارات الرسالة", onLongClick = { menu = true }) {}.padding(16.dp, 11.dp), fontSize = 16.sp, lineHeight = 26.sp)
+            DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(18.dp), containerColor = Card) {
+                MenuRow("نسخ", Icons.Rounded.ContentCopy) { menu = false; ctx.copy(m.content); vm.toast = "نُسخت الرسالة" }
+                if (!vm.running) MenuRow("تعديل وإعادة الإرسال", Icons.Outlined.Edit) { menu = false; edit = true }
+            }
+        }
+    }
+    if (edit) {
+        var t by remember { mutableStateOf(m.content) }
+        Dialog("تعديل الرسالة", { edit = false }, "إرسال", onConfirm = { if (t.isNotBlank()) { edit = false; vm.again(m, t) } }) {
+            Field(t, { t = it }, "رسالتك", Modifier.heightIn(max = 260.dp), single = false, minHeight = 110.dp)
+            Text("الردود التي بعدها يحل محلها رد جديد.", Modifier.padding(top = 10.dp), color = Dim, fontSize = 13.sp)
+        }
     }
 }
 
@@ -365,12 +391,12 @@ private fun ToolCard(vm: AppVm, call: JSONObject, result: Msg?) {
     }
     Expandable(TOOL[name]?.label ?: vm.appTool(name) ?: name, describe(name, args, vm.agents) + if (result == null && vm.running) " …" else "", icon, result?.content ?: "لم تُنفذ بعد", if (failed) Red else Ink)
     // A file edited several times gets one card, under its latest change.
-    if (!failed && result != null && (name in CLOUD_TOOLS || name == "ask_agent")) cloudLinks(result.content).filter { u -> vm.messages.none { it.id > result.id && it.role == "tool" && u.substringBeforeLast('/') in it.content } }.forEach { CloudCard(it, REVIEW_OK in result.content) }
+    if (!failed && result != null && (name in CLOUD_TOOLS || name == "ask_agent")) cloudLinks(result.content).filter { u -> vm.messages.none { it.id > result.id && it.role == "tool" && u.substringBeforeLast('/') in it.content } }.forEach { u -> CloudCard(u, REVIEW_OK in result.content) { vm.preview = u } }
 }
 
-/** A finished file. Opening and downloading go through the browser, so the app needs no storage permission. */
+/** A finished file. It opens inside the app; downloading goes through the browser, so the app needs no storage permission. */
 @Composable
-private fun CloudCard(url: String, checked: Boolean) {
+private fun CloudCard(url: String, checked: Boolean, onOpen: () -> Unit) {
     val ctx = LocalContext.current
     val name = remember(url) { android.net.Uri.decode(url.substringAfterLast('/')) }
     val film = name.endsWith(".mp4")
@@ -384,7 +410,7 @@ private fun CloudCard(url: String, checked: Boolean) {
             }
         }
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            PillBtn(if (film) "شغّل" else "افتح", Modifier.weight(1f)) { view(url) }
+            PillBtn(if (film) "شغّل" else "افتح", Modifier.weight(1f), onClick = onOpen)
             PillBtn("تنزيل", Modifier.weight(1f), solid = false) { view("$url?download=1") }
             RoundBtn(Icons.Rounded.Share, "مشاركة الرابط", iconSize = 20.dp) { ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null)) }
         }
@@ -444,9 +470,12 @@ private fun Drawer(vm: AppVm) {
     var menu by remember { mutableStateOf<Long?>(null) }
     var rename by remember { mutableStateOf<Chat?>(null) }
     var delete by remember { mutableStateOf<Chat?>(null) }
-    val groups = remember(vm.chats) {
+    var move by remember { mutableStateOf<Chat?>(null) }
+    var project by remember { mutableStateOf<Project?>(null) }
+    val shown = remember(vm.chats, vm.projectFilter) { vm.chats.filter { vm.projectFilter == null || it.projectId == vm.projectFilter } }
+    val groups = remember(shown) {
         val z = ZoneId.systemDefault(); val now = LocalDate.now()
-        vm.chats.groupBy { val d = Instant.ofEpochMilli(it.updated).atZone(z).toLocalDate(); if (d >= now) "اليوم" else if (d == now.minusDays(1)) "أمس" else if (d > now.minusDays(7)) "آخر 7 أيام" else "أقدم" }
+        shown.groupBy { if (it.pinned) return@groupBy "مثبّتة"; val d = Instant.ofEpochMilli(it.updated).atZone(z).toLocalDate(); if (d >= now) "اليوم" else if (d == now.minusDays(1)) "أمس" else if (d > now.minusDays(7)) "آخر 7 أيام" else "أقدم" }
     }
     Column(Modifier.fillMaxSize().background(Color.Black).clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {}.systemBarsPadding().imePadding().padding(horizontal = 12.dp)) {
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp)) {
@@ -459,7 +488,14 @@ private fun Drawer(vm: AppVm) {
                     BigRow("ملفاتي", { Icon(Icons.Outlined.Folder, null, Modifier.size(28.dp)) }) { vm.screen = Screen.FILES; vm.drawer = false }
                 }
             }
-            if (vm.chats.isEmpty()) item { Text(if (vm.query.isEmpty()) "محادثاتك ستظهر هنا." else "لا توجد نتائج لـ «${vm.query}»", Modifier.padding(12.dp, 24.dp), color = Dim) }
+            item(key = "projects") {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
+                    ProjectChip("كل المحادثات", vm.projectFilter == null) { vm.projectFilter = null }
+                    vm.projects.forEach { p -> ProjectChip(p.name, vm.projectFilter == p.id, Icons.Outlined.Folder) { if (vm.projectFilter == p.id) project = p else vm.projectFilter = p.id } }
+                    ProjectChip("مشروع جديد", false, Icons.Rounded.Add) { project = Project(0, "", "") }
+                }
+            }
+            if (shown.isEmpty()) item { Text(if (vm.projectFilter != null && vm.query.isEmpty()) "لا توجد محادثات في هذا المشروع. اضغط اسمه مرة ثانية لتعديل تعليماته." else if (vm.query.isEmpty()) "محادثاتك ستظهر هنا." else "لا توجد نتائج لـ «${vm.query}»", Modifier.padding(12.dp, 24.dp), color = Dim) }
             groups.forEach { (label, list) ->
                 item(key = label) { Text(label, Modifier.padding(12.dp, 18.dp, 12.dp, 6.dp), color = Faint, fontSize = 13.sp) }
                 items(list, key = { it.id }) { c ->
@@ -475,6 +511,9 @@ private fun Drawer(vm: AppVm) {
                             RoundBtn(Icons.Rounded.MoreVert, "خيارات ${c.title}", tint = Faint, iconSize = 18.dp) { menu = c.id }
                         }
                         DropdownMenu(menu == c.id, { menu = null }, shape = RoundedCornerShape(18.dp), containerColor = Card) {
+                            MenuRow(if (c.pinned) "إلغاء التثبيت" else "تثبيت", Icons.Outlined.PushPin) { menu = null; vm.pin(c) }
+                            if (vm.projects.isNotEmpty()) MenuRow("نقل إلى مشروع", Icons.Outlined.Folder) { menu = null; move = c }
+                            MenuRow("تصدير", Icons.Outlined.FileDownload) { menu = null; vm.exporting = c }
                             MenuRow("إعادة التسمية", Icons.Outlined.DriveFileRenameOutline) { menu = null; rename = c }
                             MenuRow("حذف", Icons.Outlined.Delete, Red) { menu = null; delete = c }
                         }
@@ -493,6 +532,35 @@ private fun Drawer(vm: AppVm) {
     }
     rename?.let { RenameChat(vm, it) { rename = null } }
     delete?.let { DeleteChat(vm, it) { delete = null } }
+    project?.let { ProjectDialog(vm, it) { project = null } }
+    move?.let { c ->
+        var to by remember(c.id) { mutableStateOf(c.projectId) }
+        Dialog("نقل إلى مشروع", { move = null }, "نقل", onConfirm = { vm.moveChat(c, to); move = null }) {
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                (listOf(null to "بدون مشروع") + vm.projects.map { it.id to it.name }).forEach { (id, n) -> RowItem(n, trailing = { if (to == id) Icon(Icons.Rounded.Check, "مختار", tint = Ice) }) { to = id } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectChip(text: String, on: Boolean, icon: ImageVector? = null, onClick: () -> Unit) = Row(
+    Modifier.heightIn(min = 48.dp).padding(vertical = 4.dp).clip(CircleShape).background(if (on) Pearl else Card).clickable(role = Role.Tab, onClick = onClick).semantics { selected = on }.padding(horizontal = 14.dp),
+    Arrangement.spacedBy(7.dp), Alignment.CenterVertically,
+) { val c = if (on) Color.Black else Ink; if (icon != null) Icon(icon, null, Modifier.size(17.dp), tint = c); Text(text, Modifier.widthIn(max = 180.dp), color = c, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+
+@Composable
+private fun ProjectDialog(vm: AppVm, p: Project, close: () -> Unit) {
+    var name by remember { mutableStateOf(p.name) }
+    var rules by remember { mutableStateOf(p.instructions) }
+    var delete by remember { mutableStateOf(false) }
+    if (delete) return Dialog("حذف المشروع؟", { delete = false }, "حذف", danger = true, onConfirm = { vm.deleteProject(p); close() }) { Text("يُحذف «${p.name}» وتعليماته. محادثاته تبقى.", color = Dim) }
+    Dialog(if (p.id == 0L) "مشروع جديد" else "المشروع", close, "حفظ", onConfirm = { if (name.isNotBlank()) { vm.saveProject(p.copy(name = name.trim(), instructions = rules.trim())); close() } }) {
+        Field(name, { name = it }, "اسم المشروع")
+        Spacer(Modifier.height(8.dp))
+        Field(rules, { rules = it }, "تعليمات تخص هذا المشروع، مثل: قناة ألعاب، والأسلوب سريع ومضحك", Modifier.heightIn(max = 240.dp), single = false, minHeight = 110.dp)
+        if (p.id != 0L) PillBtn("حذف المشروع", Modifier.fillMaxWidth().padding(top = 10.dp), Icons.Outlined.Delete, solid = false) { delete = true }
+    }
 }
 
 @Composable

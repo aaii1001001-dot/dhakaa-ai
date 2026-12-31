@@ -125,6 +125,46 @@ class ScreensTest {
         rule.onAllNodesWithText("تنزيل").assertCountEquals(2)
     }
 
+    @Test fun previewReportsErrorsToTheAgent() {
+        val u = "https://s.dev/f/${"D".repeat(20)}/%D9%84%D8%B9%D8%A8%D8%A9.html"
+        rule.runOnUiThread { vm.preview = u }
+        rule.onNodeWithText("لعبة.html").assertExists()
+        fun find(v: android.view.View): android.webkit.WebView? = v as? android.webkit.WebView ?: (v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { find(g.getChildAt(it)) } }
+        val web = find(rule.activity.window.decorView)!!
+        org.junit.Assert.assertEquals(u, org.robolectric.Shadows.shadowOf(web).lastLoadedUrl)
+        org.junit.Assert.assertFalse(web.settings.allowFileAccess || web.settings.allowContentAccess)
+        rule.onNodeWithText("أصلحها").assertDoesNotExist()
+        rule.runOnUiThread {
+            val c = org.robolectric.Shadows.shadowOf(web).webChromeClient!!
+            repeat(2) { c.onConsoleMessage(android.webkit.ConsoleMessage("x is not defined", u, 7, android.webkit.ConsoleMessage.MessageLevel.ERROR)) }
+            c.onConsoleMessage(android.webkit.ConsoleMessage("hi", u, 1, android.webkit.ConsoleMessage.MessageLevel.LOG))
+        }
+        rule.onNodeWithText("ظهر خطأ في الصفحة").assertExists(); shot("16_preview")
+        val ask = com.astry.code.ui.fixRequest(u, listOf("x is not defined (سطر 7)"))
+        org.junit.Assert.assertTrue(ask, "لعبة.html" in ask && "D".repeat(20) in ask && "x is not defined" in ask)
+        rule.onNodeWithContentDescription("إغلاق المعاينة").performClick()
+        org.junit.Assert.assertNull(vm.preview)
+    }
+
+    @Test fun projectsInTheDrawer() {
+        rule.onNodeWithContentDescription("القائمة").performClick()
+        rule.onNodeWithText("مشروع جديد").assertExists()
+        // A text field inside a dialog never settles under Robolectric, so the dialog itself is checked on an emulator.
+        rule.runOnUiThread { vm.saveProject(com.astry.code.data.Project(0, "قناة يوتيوب", "أسلوب سريع")) }
+        await { vm.projects.size == 1 && vm.projectFilter == vm.projects[0].id }
+        org.junit.Assert.assertEquals(vm.projects[0].id, vm.chatProject)
+        shot("18_drawer_project")
+        rule.runOnUiThread { vm.deleteProject(vm.projects[0]) }
+        await { vm.projects.isEmpty() && vm.projectFilter == null && vm.chatProject == null }
+    }
+
+    @Test fun textSizeChangesTheScreen() {
+        rule.runOnUiThread { vm.screen = Screen.SETTINGS }
+        rule.onNodeWithContentDescription("حجم الخط 1.3").performScrollTo().performClick()
+        org.junit.Assert.assertEquals(1.3f, vm.textScale); shot("19_big_text")
+        rule.onNodeWithContentDescription("حجم الخط 1.0").performScrollTo().performClick()
+    }
+
     /** The built-in model needs no setup, so this starts from a provider whose key is missing. */
     @Test fun sendingBeforeSetupKeepsTheTextAndAsks() {
         val app = vm.getApplication<App>()

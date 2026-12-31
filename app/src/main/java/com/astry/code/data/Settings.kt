@@ -54,6 +54,7 @@ class Settings(ctx: Context, private val vault: Vault = Vault()) {
     var userName get() = s("userName"); set(v) = put("userName", v)
     var instructions get() = s("instructions"); set(v) = put("instructions", v)
     /** 0 = provider default, 1 = medium, 2 = high. */
+    var textScale get() = p.getFloat("textScale", 1f); set(v) = p.edit().putFloat("textScale", v).apply()
     var effort get() = p.getInt("effort", 0); set(v) = p.edit().putInt("effort", v).apply()
     /** When on, the assistant edits files and opens web pages without asking. Deleting always asks. */
     var autonomous get() = p.getBoolean("autonomous", false); set(v) = p.edit().putBoolean("autonomous", v).apply()

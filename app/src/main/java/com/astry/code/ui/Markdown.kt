@@ -215,4 +215,4 @@ private fun CodeView(b: Block.Code) {
     }
 }
 
-fun Context.copy(s: String) = getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("ASTRYcode", s))
+fun Context.copy(s: String) = getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("ASTRY", s))

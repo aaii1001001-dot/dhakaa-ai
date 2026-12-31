@@ -3,7 +3,10 @@ package com.astry.code.data
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Chat(val id: Long, val title: String, val agentId: String, val updated: Long)
+data class Chat(val id: Long, val title: String, val agentId: String, val updated: Long, val pinned: Boolean = false, val projectId: Long? = null)
+
+/** A set of chats that share instructions. */
+data class Project(val id: Long, val name: String, val instructions: String)
 
 /** One message, stored in the same shape the chat-completions API uses. */
 data class Msg(

@@ -9,7 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Local persistence. Every method touches disk: call from a background dispatcher. */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "astry.db", null, 2) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "astry.db", null, 3) {
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
         db.enableWriteAheadLogging()
@@ -21,11 +21,16 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "astry.db", null, 2) {
         db.execSQL("CREATE INDEX messages_chat ON messages(chat)")
         db.execSQL("CREATE TABLE memory(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)")
         db.execSQL("CREATE TABLE agents(id TEXT PRIMARY KEY, json TEXT NOT NULL)")
-        onUpgrade(db, 1, 2)
+        onUpgrade(db, 1, 3)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old < 2) db.execSQL("CREATE TABLE skills(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, json TEXT NOT NULL)")
+        if (old < 3) {
+            db.execSQL("CREATE TABLE projects(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, instructions TEXT NOT NULL)")
+            db.execSQL("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE chats ADD COLUMN project INTEGER REFERENCES projects(id) ON DELETE SET NULL")
+        }
     }
 
     private fun <T> Cursor.all(f: (Cursor) -> T): List<T> = use { c -> buildList { while (c.moveToNext()) add(f(c)) } }
@@ -33,14 +38,14 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "astry.db", null, 2) {
     fun chats(query: String = ""): List<Chat> {
         val q = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         return readableDatabase.rawQuery(
-            "SELECT id,title,agent,updated FROM chats WHERE title LIKE ?1 ESCAPE '\\' OR id IN " +
-                "(SELECT chat FROM messages WHERE role IN('user','assistant') AND content LIKE ?1 ESCAPE '\\') ORDER BY updated DESC",
+            "SELECT id,title,agent,updated,pinned,project FROM chats WHERE title LIKE ?1 ESCAPE '\\' OR id IN " +
+                "(SELECT chat FROM messages WHERE role IN('user','assistant') AND content LIKE ?1 ESCAPE '\\') ORDER BY pinned DESC, updated DESC",
             arrayOf(q),
-        ).all { Chat(it.getLong(0), it.getString(1), it.getString(2), it.getLong(3)) }
+        ).all { Chat(it.getLong(0), it.getString(1), it.getString(2), it.getLong(3), it.getInt(4) == 1, if (it.isNull(5)) null else it.getLong(5)) }
     }
 
-    fun newChat(title: String, agent: String): Long = writableDatabase.insertOrThrow("chats", null, ContentValues().apply {
-        put("title", title); put("agent", agent); put("updated", System.currentTimeMillis())
+    fun newChat(title: String, agent: String, project: Long? = null): Long = writableDatabase.insertOrThrow("chats", null, ContentValues().apply {
+        put("title", title); put("agent", agent); put("project", project); put("updated", System.currentTimeMillis())
     })
 
     fun rename(id: Long, title: String) {
@@ -50,6 +55,22 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "astry.db", null, 2) {
     fun setChatAgent(id: Long, agent: String) {
         writableDatabase.update("chats", ContentValues().apply { put("agent", agent) }, "id=?", arrayOf("$id"))
     }
+
+    fun pin(id: Long, on: Boolean) { writableDatabase.update("chats", ContentValues().apply { put("pinned", if (on) 1 else 0) }, "id=?", arrayOf("$id")) }
+    fun setProject(id: Long, project: Long?) { writableDatabase.update("chats", ContentValues().apply { put("project", project) }, "id=?", arrayOf("$id")) }
+
+    fun projects(): List<Project> = readableDatabase.rawQuery("SELECT id,name,instructions FROM projects ORDER BY id", null).all { Project(it.getLong(0), it.getString(1), it.getString(2)) }
+
+    /** Id 0 adds it. Returns its id. */
+    fun saveProject(p: Project): Long {
+        val v = ContentValues().apply { put("name", p.name); put("instructions", p.instructions) }
+        if (p.id == 0L) return writableDatabase.insertOrThrow("projects", null, v)
+        writableDatabase.update("projects", v, "id=?", arrayOf("${p.id}"))
+        return p.id
+    }
+
+    /** Its chats stay, outside any project. */
+    fun deleteProject(id: Long) { writableDatabase.delete("projects", "id=?", arrayOf("$id")) }
 
     fun deleteChat(id: Long) { writableDatabase.delete("chats", "id=?", arrayOf("$id")) }
 

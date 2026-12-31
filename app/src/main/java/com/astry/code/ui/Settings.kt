@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -191,6 +192,11 @@ fun SettingsScreen(vm: AppVm) {
                     }
                     Section("التطبيق")
                     Group {
+                        RowItem("حجم الخط", when { vm.textScale < 1f -> "صغير"; vm.textScale > 1.2f -> "كبير جداً"; vm.textScale > 1f -> "كبير"; else -> "عادي" }, Icons.Outlined.FormatSize, trailing = {
+                            Row { listOf(.9f to "ص", 1f to "ع", 1.15f to "ك", 1.3f to "ك+").forEach { (v, t) ->
+                                Box(Modifier.size(48.dp).clip(CircleShape).background(if (vm.textScale == v) Pearl else Color.Transparent).clickable(role = Role.RadioButton) { vm.chooseTextScale(v) }.semantics { contentDescription = "حجم الخط ${v}"; selected = vm.textScale == v }, Alignment.Center) { Text(t, color = if (vm.textScale == v) Color.Black else Dim, fontSize = 14.sp) }
+                            } }
+                        })
                         RowItem("الإصدار", BuildConfig.VERSION_NAME, Icons.Outlined.Info)
                         RowItem("التراخيص", "المشاريع المفتوحة المستخدمة", Icons.Outlined.Gavel) { page = "licenses" }
                     }

@@ -85,11 +85,13 @@ val Red = Color(0xFFFF6B61)
 val Plex = FontFamily(Font(R.font.plex_regular), Font(R.font.plex_medium, FontWeight.Medium), Font(R.font.plex_semibold, FontWeight.SemiBold))
 
 @Composable
-fun AstryTheme(content: @Composable () -> Unit) {
+fun AstryTheme(textScale: Float = 1f, content: @Composable () -> Unit) {
+    val d = androidx.compose.ui.platform.LocalDensity.current
     MaterialTheme(darkColorScheme(primary = Pearl, onPrimary = Color.Black, background = Color.Black, surface = Card, surfaceContainerHigh = Card, onSurface = Ink, onBackground = Ink, onSurfaceVariant = Dim, secondary = Ice, error = Red)) {
         // The interface is Arabic whatever the phone's language is, so its direction is fixed as well.
         CompositionLocalProvider(
             LocalLayoutDirection provides LayoutDirection.Rtl,
+            androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density, d.fontScale * textScale),
             LocalContentColor provides Ink,
             LocalTextSelectionColors provides TextSelectionColors(Ice, Ice.copy(alpha = .3f)),
             LocalTextStyle provides TextStyle(fontFamily = Plex, color = Ink, fontSize = 15.sp, lineHeight = 24.sp, textDirection = TextDirection.Content),

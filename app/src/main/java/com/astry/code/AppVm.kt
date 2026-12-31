@@ -43,6 +43,7 @@ import com.astry.code.data.Attachment
 import com.astry.code.data.Chat
 import com.astry.code.data.Memory
 import com.astry.code.data.Msg
+import com.astry.code.data.Project
 import com.astry.code.files.SafFs
 import com.astry.code.llm.ASTRY_MODEL
 import com.astry.code.llm.Endpoint
@@ -109,6 +110,16 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     var autonomous by mutableStateOf(set.autonomous); private set
     var phoneFiles by mutableStateOf(set.phoneFiles); private set
     var effort by mutableStateOf(set.effort); private set
+    var textScale by mutableStateOf(set.textScale); private set
+    /** A finished cloud page or film being tried inside the app. */
+    var preview by mutableStateOf<String?>(null)
+    /** A chat waiting for the user to choose where to save it. */
+    var exporting by mutableStateOf<Chat?>(null)
+    var projects by mutableStateOf<List<Project>>(emptyList()); private set
+    /** The project the list is narrowed to; new chats start in it. */
+    var projectFilter by mutableStateOf<Long?>(null)
+    /** The project of the open chat. */
+    var chatProject by mutableStateOf<Long?>(null); private set
     var provider by mutableStateOf(PROVIDERS.first { it.id == set.providerId }); private set
     var model by mutableStateOf(set.model(set.providerId)); private set
     var models by mutableStateOf<List<String>>(emptyList()); private set
@@ -122,7 +133,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     private var runApproved = false
     private val approvalLock = Mutex()
 
-    init { io({ refreshAgents(); refreshChats(); refreshSkills() }) {} }
+    init { io({ refreshAgents(); refreshProjects(); refreshChats(); refreshSkills() }) {} }
 
     private fun <T> io(work: suspend () -> T, done: (T) -> Unit) = viewModelScope.launch {
         try {
@@ -154,18 +165,34 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun search(q: String) { query = q; io({ refreshChats() }) {} }
 
     fun newChat(agent: String = agentId) {
-        stop(); chatId = null; messages.clear(); attachments.clear(); agentId = agent; screen = Screen.HOME; drawer = false
+        stop(); chatId = null; chatProject = projectFilter; messages.clear(); attachments.clear(); agentId = agent; screen = Screen.HOME; drawer = false
     }
 
     fun openChat(c: Chat) {
         if (c.id != chatId) {
-            stop(); messages.clear(); attachments.clear(); chatId = c.id; agentId = c.agentId
+            stop(); messages.clear(); attachments.clear(); chatId = c.id; chatProject = c.projectId; agentId = c.agentId
             io({ db.messages(c.id) }) { if (chatId == c.id) { messages.clear(); messages.addAll(it) } }
         }
         screen = Screen.HOME; drawer = false
     }
 
     fun renameChat(c: Chat, t: String) = io({ db.rename(c.id, t.trim().ifEmpty { c.title }); refreshChats() }) {}
+
+    fun pin(c: Chat) = io({ db.pin(c.id, !c.pinned); refreshChats() }) {}
+
+    private suspend fun refreshProjects() { val l = db.projects(); withContext(Dispatchers.Main) { projects = l } }
+    fun moveChat(c: Chat, project: Long?) = io({ db.setProject(c.id, project); refreshChats() }) { if (chatId == c.id) chatProject = project }
+    fun saveProject(p: Project) = io({ db.saveProject(p).also { refreshProjects() } }) { id -> if (p.id == 0L) { projectFilter = id; if (chatId == null) chatProject = id } }
+    fun deleteProject(p: Project) = io({ db.deleteProject(p.id); refreshProjects(); refreshChats() }) {
+        if (projectFilter == p.id) projectFilter = null
+        if (chatProject == p.id) chatProject = null
+    }
+
+    /** Writes the conversation the user sees, without tool traffic, as Markdown. */
+    fun export(c: Chat, to: Uri) = io({
+        val text = "# ${c.title}\n\n" + db.messages(c.id).filter { it.role != "tool" && it.content.isNotBlank() }.joinToString("\n\n") { "**${if (it.role == "user") "أنت" else "ASTRY"}:**\n\n${it.content}" } + "\n"
+        (a.contentResolver.openOutputStream(to, "wt") ?: error("تعذّر حفظ الملف")).use { it.write(text.toByteArray()) }
+    }) { toast = "حُفظت المحادثة" }
 
     fun deleteChat(c: Chat) {
         if (c.id == chatId) newChat()
@@ -207,10 +234,15 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     }
 
     fun retry() {
-        val i = messages.indexOfLast { it.role == "user" }
-        if (running || i < 0) return
+        messages.lastOrNull { it.role == "user" }?.let { again(it, it.content) }
+    }
+
+    /** Sends [old] once more with [text]. Everything after it is replaced by the new reply. */
+    fun again(old: Msg, text: String) {
+        val i = messages.indexOfFirst { it.id == old.id && it.role == "user" }
+        if (running || i < 0 || (text.isBlank() && old.attachments.isEmpty())) return
         val e = endpoint() ?: return
-        val m = messages[i]
+        val m = old.copy(content = text.trim())
         val c = chatId ?: return
         while (messages.size > i) messages.removeAt(messages.size - 1)
         start(e, m, before = { db.deleteFrom(c, m.id) })
@@ -230,7 +262,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             try {
                 withContext(Dispatchers.IO) {
                     before()
-                    val c = chat ?: db.newChat(user.content.lineSequence().first().take(60).ifEmpty { user.attachments.firstOrNull()?.name ?: "محادثة" }, ag.id)
+                    val c = chat ?: db.newChat(user.content.lineSequence().first().take(60).ifEmpty { user.attachments.firstOrNull()?.name ?: "محادثة" }, ag.id, chatProject)
                     chat = c
                     val saved = db.add(c, user)
                     withContext(Dispatchers.Main) { chatId = c; messages[slot] = saved }
@@ -318,6 +350,10 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             db.skills().filter { it.on }.let { if (it.isNotEmpty()) append(skillsPrompt(it)) }
             if ("ask_agent" in x.tools) append("\n\n# Agents for ask_agent\n").append(agents.filter { it.id != x.id }.joinToString("\n") { "- ${it.id}: ${it.name} — ${it.role}" })
             if (systemPrompt.isNotBlank()) append("\n\n# System prompt written by the user\nIt takes priority over the role and style above.\n").append(systemPrompt)
+            projects.firstOrNull { it.id == chatProject }?.let { p ->
+                append("\n\n# Project: ${p.name}\nThis chat belongs to the user's project.")
+                if (p.instructions.isNotBlank()) append(" Its instructions, written by the user:\n").append(p.instructions)
+            }
             if (instructions.isNotBlank()) append("\n\n# The user's standing instructions\n").append(instructions)
             val mem = db.memories()
             if (mem.isNotEmpty()) append("\n\n# Memory (facts saved earlier)\n").append(mem.joinToString("\n") { "- ${it.text}" })
@@ -364,6 +400,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     }
 
     fun chooseModel(m: String) { model = m; set.setModel(provider.id, m) }
+    fun chooseTextScale(v: Float) { textScale = v; set.textScale = v }
     fun chooseEffort(v: Int) { effort = v; set.effort = v }
     fun chooseAutonomous(v: Boolean) { autonomous = v; set.autonomous = v }
     fun choosePhoneFiles(v: Boolean) { phoneFiles = v; set.phoneFiles = v }

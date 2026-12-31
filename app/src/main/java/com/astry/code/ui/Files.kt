@@ -100,7 +100,7 @@ fun FilesScreen(vm: AppVm) {
                 }
             }
         } else if (d == null) {
-            Text("يصل ASTRYcode فقط إلى المجلدات التي تختارها هنا.", Modifier.padding(8.dp, 4.dp, 8.dp, 12.dp), color = Dim, fontSize = 14.sp)
+            Text("يصل ASTRY فقط إلى المجلدات التي تختارها هنا.", Modifier.padding(8.dp, 4.dp, 8.dp, 12.dp), color = Dim, fontSize = 14.sp)
             PillBtn("إضافة مجلد", Modifier.fillMaxWidth(), Icons.Outlined.CreateNewFolder) {
                 try { pick.launch(null) } catch (_: ActivityNotFoundException) { vm.toast = "لا يوجد مدير ملفات في هذا الهاتف." }
             }

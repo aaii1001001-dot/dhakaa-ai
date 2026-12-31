@@ -295,10 +295,21 @@ class CoreTest {
     @Test fun olderDatabaseGainsSkills() {
         val app = RuntimeEnvironment.getApplication(); app.deleteDatabase("astry.db")
         app.openOrCreateDatabase("astry.db", 0, null).use { o ->
-            o.execSQL("CREATE TABLE memory(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)"); o.execSQL("INSERT INTO memory(text) VALUES('kept')"); o.version = 1
+            o.execSQL("CREATE TABLE memory(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL)"); o.execSQL("INSERT INTO memory(text) VALUES('kept')")
+            o.execSQL("CREATE TABLE chats(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, agent TEXT NOT NULL, updated INTEGER NOT NULL)"); o.execSQL("INSERT INTO chats(title,agent,updated) VALUES('old','morphy',5)")
+            o.execSQL("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE, role TEXT NOT NULL, content TEXT NOT NULL, extra TEXT NOT NULL)"); o.version = 1
         }
-        Db(app).use { d -> assertEquals("kept", d.memories().single().text); assertTrue(d.skills().isEmpty()) }
+        Db(app).use { d -> assertEquals("kept", d.memories().single().text); assertTrue(d.skills().isEmpty()); d.chats().single().let { assertEquals("old", it.title); assertFalse(it.pinned); assertNull(it.projectId) } }
         app.deleteDatabase("astry.db")
+    }
+
+    @Test fun projectsAndPins() {
+        val p = db.saveProject(com.astry.code.data.Project(0, "قناة", "مختصر"))
+        val a = db.newChat("a", "morphy", p); val b = db.newChat("b", "morphy")
+        db.pin(a, true); db.saveProject(com.astry.code.data.Project(p, "قناتي", "x"))
+        assertEquals(listOf(a, b), db.chats().map { it.id }); assertEquals(p, db.chats()[0].projectId); assertEquals("قناتي", db.projects().single().name)
+        db.setProject(b, p); db.deleteProject(p)
+        assertEquals(2, db.chats().size); assertTrue(db.chats().all { it.projectId == null })
     }
 
     @Test fun databaseRoundTrip() {

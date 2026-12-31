@@ -150,7 +150,7 @@ class ToolRunner(private val fs: SafFs, private val db: Db, http: OkHttpClient, 
     private fun fetch(url: String): String {
         val u = url.toHttpUrlOrNull()
         if (u == null || !u.isHttps || isPrivateHost(u.host)) return "Error: only public https URLs are allowed"
-        web.newCall(Request.Builder().url(u).header("User-Agent", "Mozilla/5.0 (Android) ASTRYcode").build()).execute().use { r ->
+        web.newCall(Request.Builder().url(u).header("User-Agent", "Mozilla/5.0 (Android) ASTRY").build()).execute().use { r ->
             val src = r.body!!.source()
             src.request(1_500_000)
             val raw = src.buffer.snapshot(minOf(src.buffer.size, 1_500_000L).toInt()).utf8()

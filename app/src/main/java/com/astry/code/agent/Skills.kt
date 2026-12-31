@@ -134,7 +134,7 @@ fun skillSource(link: String): Pair<String, String?> {
 
 fun downloadSkills(http: OkHttpClient, link: String): List<Skill> {
     val (url, under) = skillSource(link)
-    http.newCall(Request.Builder().url(url).header("User-Agent", "ASTRYcode").build()).execute().use { r ->
+    http.newCall(Request.Builder().url(url).header("User-Agent", "ASTRY").build()).execute().use { r ->
         check(r.isSuccessful) { if (r.code == 404) "الرابط غير موجود، أو المستودع خاص." else "تعذّر التحميل. رد الموقع بخطأ ${r.code}." }
         var left = MAX_DOWNLOAD
         val limited = object : java.io.FilterInputStream(r.body!!.byteStream()) {

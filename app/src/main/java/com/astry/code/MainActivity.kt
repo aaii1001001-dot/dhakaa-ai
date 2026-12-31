@@ -18,6 +18,6 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
-        setContent { AstryTheme { AstryApp(vm) } }
+        setContent { AstryTheme(vm.textScale) { AstryApp(vm) } }
     }
 }
