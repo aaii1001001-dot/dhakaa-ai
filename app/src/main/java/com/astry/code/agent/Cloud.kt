@@ -51,6 +51,9 @@ class Cloud(http: OkHttpClient, private val base: () -> String, private val devi
         }
     }
 
-    fun video(a: JSONObject): String =
-        done(call("/video", JSONObject().apply { listOf("name", "code", "seconds", "width", "height", "fps").forEach { k -> if (a.has(k)) put(k, a.get(k)) } }))
+    fun video(a: JSONObject): String {
+        val code = a.str("code").orEmpty()
+        val body = JSONObject().apply { listOf("name", "seconds", "width", "height", "fps").forEach { k -> if (a.has(k)) put(k, a.get(k)) } }.put("code", filmCode(code))
+        return try { done(call("/video", body)) } catch (e: IOException) { throw IOException(filmError(e.message.orEmpty(), code)) }
+    }
 }

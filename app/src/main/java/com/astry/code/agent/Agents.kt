@@ -35,7 +35,15 @@ Your work is made and rendered in the cloud, not on the phone. When the user ask
 - Large work: save a complete, smaller version first, then extend it with edits. A single very long call can be cut off."""
 
 const val VIDEO_PROMPT = """
-- Video: make_video draws every frame with draw(ctx, t, W, H, duration). Compute everything from t: no timers, requestAnimationFrame, network, images or DOM. The frame is cleared to black before each call and helpers may be defined beside draw. Plan 3 to 5 short scenes with eased entrances, one clear focus each, layered backgrounds, and text of at least 48px kept inside an 8% margin. For Arabic set ctx.direction = "rtl" and draw whole phrases, never letter by letter. Films have no sound: say so if the user expects it. Rendering time is limited each day, so check the code carefully before you call."""
+- Video: make_video draws every frame with draw(ctx, t, W, H, duration). Compute everything from t: no timers, requestAnimationFrame, network, images or DOM. The frame is cleared to black before each call. The longest side is 1280, so vertical is 720x1280.
+  These helpers already exist. Use them instead of writing your own, and never redefine them:
+  ease(t,a,b) and pop(t,a,b): 0 to 1 between seconds a and b, smooth or with a bounce. show(t,a,b): fades in at a and out at b.
+  scene(ctx,t,a,b,(s,p)=>{...}): paints only between a and b, with fades; s is seconds inside the scene, p goes 0 to 1. In the last scene bring things in with ease or pop, not show, so they stay until the end.
+  backdrop(ctx,t,W,H,topColor,bottomColor): moving starry background. glow(ctx,x,y,r,color,strength). dot(ctx,x,y,r,color). box(ctx,x,y,w,h,radius,fill,border): x,y is its TOP-LEFT corner, so a centred box starts at W/2-w/2.
+  text(ctx,string,centerX,centerY,size,color,alpha): shapes Arabic and shrinks to fit. chat(ctx,string,centerX,centerY,progress,press): a wide chat box with the string being typed and a send button; use this for any prompt or message. typed(ctx,string,startX,y,size,color,progress): typing effect; startX is the right edge for Arabic.
+  button(ctx,label,centerX,centerY,w,h,fill,color,press). phone(ctx,x,y,w,h,(x,y,w,h)=>{...}): a phone with your drawing inside it; x,y is its top-left corner. orbit(ctx,x,y,r,count,t,color): lights circling a point. eye(ctx,x,y,width,open,t): the ASTRY eye logo; open goes 0 to 1; a width of 480 to 620 fills a vertical film well.
+  Example: function draw(ctx,t,W,H){ backdrop(ctx,t,W,H); scene(ctx,t,0,3,s=>{ eye(ctx,W/2,H*.42,560,ease(s,.3,1.2),t); text(ctx,"وش تبي تسوي اليوم؟",W/2,H*.75,64,"#fff",show(s,1,3)); }); scene(ctx,t,3,6,s=>{ button(ctx,"ابدأ",W/2,H/2+40*(1-pop(s,0,.6)),360,120); }); }
+  Plan 3 to 5 scenes with one clear focus each, staggered entrances, always some movement, and text of 48px or more. Fill the frame: the main thing in a scene takes at least two thirds of the width. Films have no sound: say so if the user expects it. Rendering time is limited each day, so check the code before you call. If it fails, fix the line named in the error and send the code again; don't start over."""
 
 const val PHONE_PROMPT = """
 

@@ -316,10 +316,13 @@ private fun ChatList(vm: AppVm) {
             }
         }
         item(key = "stream") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            vm.stoodIn?.let { Text("\u200Fنموذجك غير متاح الآن، ${if (vm.running) "يكمل" else "كمّل"} بدلاً منه: \u2068${it.substringAfterLast('/')}\u2069", color = Dim, fontSize = 13.sp, lineHeight = 21.sp) }
             if (vm.running && vm.pending == null) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (vm.streamReasoning.isNotEmpty() && vm.streamText.isEmpty()) Text(vm.streamReasoning.takeLast(280), color = Faint, fontSize = 13.sp, lineHeight = 21.sp, maxLines = 4)
                 if (vm.streamText.isNotEmpty()) Markdown(vm.streamText)
                 else Row(Modifier.semantics { contentDescription = "${vm.agent.name} يفكر" }, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Logo(52.dp, breathing = true); Text("\u200F${vm.agent.name} يفكر…", color = Dim) }
+            }
             }
         }
     }

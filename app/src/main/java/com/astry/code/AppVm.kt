@@ -51,7 +51,10 @@ import com.astry.code.llm.LlmClient
 import com.astry.code.llm.PROVIDERS
 import com.astry.code.llm.Provider
 import com.astry.code.llm.astryUrl
+import com.astry.code.llm.canStandIn
 import com.astry.code.llm.checkUrl
+import com.astry.code.llm.isFree
+import com.astry.code.llm.strength
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +112,9 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     var systemPrompt by mutableStateOf(set.systemPrompt); private set
     var autonomous by mutableStateOf(set.autonomous); private set
     var phoneFiles by mutableStateOf(set.phoneFiles); private set
+    var backup by mutableStateOf(set.backup); private set
+    /** Which model stepped in for the chosen one in this turn, for the user to see. */
+    var stoodIn by mutableStateOf<String?>(null); private set
     var effort by mutableStateOf(set.effort); private set
     var textScale by mutableStateOf(set.textScale); private set
     /** A finished cloud page or film being tried inside the app. */
@@ -165,12 +171,12 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun search(q: String) { query = q; io({ refreshChats() }) {} }
 
     fun newChat(agent: String = agentId) {
-        stop(); chatId = null; chatProject = projectFilter; messages.clear(); attachments.clear(); agentId = agent; screen = Screen.HOME; drawer = false
+        stop(); chatId = null; stoodIn = null; chatProject = projectFilter; messages.clear(); attachments.clear(); agentId = agent; screen = Screen.HOME; drawer = false
     }
 
     fun openChat(c: Chat) {
         if (c.id != chatId) {
-            stop(); messages.clear(); attachments.clear(); chatId = c.id; chatProject = c.projectId; agentId = c.agentId
+            stop(); messages.clear(); attachments.clear(); stoodIn = null; chatId = c.id; chatProject = c.projectId; agentId = c.agentId
             io({ db.messages(c.id) }) { if (chatId == c.id) { messages.clear(); messages.addAll(it) } }
         }
         screen = Screen.HOME; drawer = false
@@ -222,6 +228,20 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         return Endpoint(provider, url, key, model, effort, device(provider))
     }
 
+    /** Free models only, so stepping in never spends the user's money: other free ones on OpenRouter if a key is saved, then the built-in one. */
+    private suspend fun backups(e: Endpoint): List<Endpoint> {
+        if (!backup) return emptyList()
+        val or = PROVIDERS.first { it.id == "openrouter" }
+        val free = if (!set.hasKey(or.id)) emptyList() else {
+            val at = Endpoint(or, or.url, set.key(or.id), "", effort)
+            val chosen = set.model(or.id)
+            runCatching { llm.models(at) }.getOrDefault(emptyList()).filter { isFree(it) && canStandIn(it) && it != e.model }
+                .sortedByDescending { if (it == chosen) 100 else strength(it) }.take(3).map { at.copy(model = it) }
+        }
+        val own = PROVIDERS.first()
+        return free + if (e.provider.id == own.id || checkUrl(url(own)) != null) emptyList() else listOf(Endpoint(own, url(own), "", ASTRY_MODEL, 0, device(own)))
+    }
+
     /** Returns false when nothing was sent (no text, or the provider still needs setup). */
     fun send(text: String = input): Boolean {
         val t = text.trim()
@@ -252,10 +272,10 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         val ag = agent
         val fresh = chatId == null
         WorkService.start(a)
-        running = true; runApproved = false; streamText = ""; streamReasoning = ""
+        running = true; runApproved = false; stoodIn = null; streamText = ""; streamReasoning = ""
         messages.add(user)
         val slot = messages.size - 1
-        val run = Runner(llm, tools, { agents.map(::limited) }, { apps }, ::systemPrompt)
+        val run = Runner(llm, tools, { agents.map(::limited) }, { apps }, ::backups, ::systemPrompt)
         job = viewModelScope.launch {
             var chat = chatId
             var live = "" // the unfinished reply, kept if the run is cut
@@ -279,6 +299,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                         last = now
                         viewModelScope.launch { if (chatId == id && running) { streamText = text; streamReasoning = reasoning } }
                     }
+                    override fun onSwitch(to: Endpoint) { viewModelScope.launch { if (chatId == id) stoodIn = to.model.takeIf { to != e } } }
                     override suspend fun onMessage(m: Msg) {
                         live = ""
                         val s = withContext(NonCancellable + Dispatchers.IO) { db.add(id, m) }
@@ -403,6 +424,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun chooseTextScale(v: Float) { textScale = v; set.textScale = v }
     fun chooseEffort(v: Int) { effort = v; set.effort = v }
     fun chooseAutonomous(v: Boolean) { autonomous = v; set.autonomous = v }
+    fun chooseBackup(v: Boolean) { backup = v; set.backup = v }
     fun choosePhoneFiles(v: Boolean) { phoneFiles = v; set.phoneFiles = v }
     fun saveProfile(name: String, rules: String) { userName = name.trim(); instructions = rules.trim(); set.userName = userName; set.instructions = instructions }
 

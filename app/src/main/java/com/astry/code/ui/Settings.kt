@@ -63,6 +63,8 @@ import com.astry.code.agent.skillName
 import com.astry.code.data.Agent
 import com.astry.code.data.Skill
 import com.astry.code.llm.PROVIDERS
+import com.astry.code.llm.isFree
+import com.astry.code.llm.strength
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -93,12 +95,18 @@ fun ModelSheet(vm: AppVm) = Sheet("اختر النموذج", { vm.modelSheet = f
     }
     Spacer(Modifier.height(10.dp))
     if (vm.models.size > 8) Field(q, { q = it }, "ابحث عن نموذج", leading = Icons.Rounded.Search)
-    val shown = remember(vm.models, q) { vm.models.filter { it.contains(q.trim(), true) } }
+    var free by remember { mutableStateOf(false) }
+    val anyFree = remember(vm.models) { vm.models.any(::isFree) }
+    if (anyFree) Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
+        listOf("الكل" to false, "المجاني فقط" to true).forEach { (t, v) -> PillBtn(t, Modifier.semantics { selected = free == v }, color = if (free == v) Pearl else CardHigh) { free = v } }
+    }
+    val shown = remember(vm.models, q, free) { vm.models.filter { it.contains(q.trim(), true) && (!free || isFree(it)) }.sortedByDescending(::strength) }
     LazyColumn(Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 420.dp), contentPadding = PaddingValues(vertical = 10.dp)) {
         if (vm.modelsLoading) item { Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) { Logo(96.dp, breathing = true); Text("جارٍ تحميل النماذج…", color = Dim) } }
         vm.modelsError?.let { e -> item { Column(Modifier.fillMaxWidth().padding(8.dp), Arrangement.spacedBy(10.dp)) { Text(e, color = Red, fontSize = 14.sp); PillBtn("إعادة المحاولة", solid = false) { vm.loadModels() } } } }
         items(shown, key = { it }) { m ->
-            RowItem(m, trailing = { if (m == vm.model) Icon(Icons.Rounded.Check, "المختار", tint = Ice) }) { vm.chooseModel(m); vm.modelSheet = false }
+            val s = strength(m)
+            RowItem(m, listOfNotNull(if (isFree(m)) "مجاني" else null, if (s >= 6) "من الأقوى للكود والوكلاء" else if (s < 0) "صغير: للأسئلة السريعة، يتعثر في الألعاب والفيديو" else null).joinToString(" · ").ifEmpty { null }, trailing = { if (m == vm.model) Icon(Icons.Rounded.Check, "المختار", tint = Ice) }) { vm.chooseModel(m); vm.modelSheet = false }
         }
         // Some servers don't publish a list; the exact name can still be typed.
         if (q.isNotBlank() && q.trim() !in vm.models) item { RowItem("استخدم «${q.trim()}»", "اسم نموذج غير موجود في القائمة", Icons.Rounded.Add) { vm.chooseModel(q.trim()); vm.modelSheet = false } }
@@ -188,6 +196,7 @@ fun SettingsScreen(vm: AppVm) {
                     Section("الموافقات")
                     Group {
                         RowItem("ملفات الجوال", "مغلق: يعمل الوكلاء في السحابة فقط. مفتوح: يصلون أيضاً إلى المجلدات التي أضفتها في «ملفاتي».", Icons.Outlined.Folder, trailing = { Toggle(vm.phoneFiles, "ملفات الجوال", vm::choosePhoneFiles) })
+                        RowItem("احتياطي مجاني", "إذا خلصت حصة نموذجك أو تعطل، يكمل نموذج مجاني من OpenRouter (إذا حفظت مفتاحه) أو ASTRY. تنتقل المحادثة إلى ذلك المزود.", Icons.Outlined.Cloud, trailing = { Toggle(vm.backup, "احتياطي مجاني", vm::chooseBackup) })
                         RowItem("يشتغل وحده", "يعدّل الملفات ويفتح صفحات الويب بدون سؤالك. الحذف يحتاج موافقتك دائماً.", Icons.Outlined.Bolt, trailing = { Toggle(vm.autonomous, "يشتغل وحده", vm::chooseAutonomous) })
                     }
                     Section("التطبيق")

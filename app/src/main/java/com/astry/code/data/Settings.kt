@@ -59,6 +59,9 @@ class Settings(ctx: Context, private val vault: Vault = Vault()) {
     /** When on, the assistant edits files and opens web pages without asking. Deleting always asks. */
     var autonomous get() = p.getBoolean("autonomous", false); set(v) = p.edit().putBoolean("autonomous", v).apply()
 
+    /** When on, a free model finishes the turn if the chosen one is out of quota or down. */
+    var backup get() = p.getBoolean("backup", true); set(v) = p.edit().putBoolean("backup", v).apply()
+
     /** When off, agents work in the cloud only and are not even told about the phone file tools. */
     var phoneFiles get() = p.getBoolean("phoneFiles", false); set(v) = p.edit().putBoolean("phoneFiles", v).apply()
     /** Agents saved before 1.2 don't list the cloud tools; they are given them once. */

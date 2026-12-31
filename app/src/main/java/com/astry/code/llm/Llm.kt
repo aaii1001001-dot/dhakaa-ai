@@ -164,7 +164,7 @@ class LlmClient(base: OkHttpClient) {
                 val data = line.substring(5).trim()
                 if (data == "[DONE]") { finished = true; break }
                 val o = runCatching { JSONObject(data) }.getOrNull() ?: continue
-                o.opt("error")?.takeIf { it != JSONObject.NULL }?.let { throw LlmException(errorText(o) ?: "$it") }
+                o.opt("error")?.takeIf { it != JSONObject.NULL }?.let { throw LlmException(errorText(o) ?: "$it", o.optJSONObject("error")?.optInt("code") ?: 0) }
                 if (acc.accept(o)) finished = true
                 onDelta(acc.text.toString(), acc.reasoning.toString())
             }
@@ -256,7 +256,7 @@ class LlmClient(base: OkHttpClient) {
     companion object {
         private const val BUDGET = 400_000
         /** The connection was lost, as opposed to a refusal by the server. */
-        private const val CUT = -1
+        const val CUT = -1
         private val NO_TOOLS = Regex("support (?:for )?(?:tool|function)|(?:tools?|functions?)(?: use| calling| choice)? (?:is|are) not supported|not support (?:tool|function)", RegexOption.IGNORE_CASE)
         private const val RETRY_MS = 1500L
         /** The ASTRY server refuses requests over 200,000 characters. */
@@ -333,3 +333,21 @@ class LlmClient(base: OkHttpClient) {
         }
     }
 }
+
+private val STRONG = listOf(
+    Regex("glm-5(?!.*(air|flash))|claude-(opus|sonnet)|gpt-(5|6)|gemini-3.*pro") to 10,
+    Regex("deepseek-v4|kimi-k[23]|qwen3.*(coder|max)|flint") to 8,
+    Regex("glm-|deepseek|minimax|qwen3.*(\\d{3}b|plus)|nemotron.*(ultra|super)|gpt-oss-120b") to 6,
+    Regex("llama-(3\\.3|4)|gemma-4-31|qwen3|gpt-oss") to 3,
+)
+private val SMALL = Regex("(?<![a-z])(nano|mini|tiny|lite|small|micro)(?![a-z])|(?<![\\d.])([1-9]|1\\d)b(?![a-z])")
+private val NOT_CHAT = Regex("guard|safety|embed|rerank|ocr|whisper|tts|image|audio|moderation|lyria|router|/free")
+
+fun isFree(model: String) = model.endsWith(":free")
+
+/** A rough order by name for coding and agent work, not a measurement. Below zero: too small for long tasks. */
+fun strength(model: String): Int = model.lowercase().let { m ->
+    if (NOT_CHAT.containsMatchIn(m) || SMALL.containsMatchIn(m)) -1 else STRONG.firstOrNull { it.first.containsMatchIn(m) }?.second ?: 0
+}
+
+fun canStandIn(model: String) = strength(model) > 0

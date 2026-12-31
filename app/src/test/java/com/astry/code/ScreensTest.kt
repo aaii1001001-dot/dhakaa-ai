@@ -179,6 +179,36 @@ class ScreensTest {
         shot("8_provider")
     }
 
+    /** The user's own server is out of quota, so the built-in model answers and the chat says so. */
+    @Test fun builtInModelStandsIn() {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(r: okhttp3.mockwebserver.RecordedRequest) = when {
+                r.path!!.endsWith("/models") -> okhttp3.mockwebserver.MockResponse().setBody("""{"data":[{"id":"z-ai/glm-5.3:free"},{"id":"nvidia/nemotron-3-nano-omni:free"},{"id":"paid/one"}]}""")
+                r.path!!.startsWith("/mine") -> okhttp3.mockwebserver.MockResponse().setResponseCode(429).setBody("{}")
+                else -> okhttp3.mockwebserver.MockResponse().setBody("data: {\"choices\":[{\"delta\":{\"content\":\"أنا البديل\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            }
+        }
+        rule.runOnUiThread {
+            vm.getApplication<App>().settings.astryUrl = server.url("/v1").toString()
+            org.junit.Assert.assertNull(vm.chooseProvider(com.astry.code.llm.PROVIDERS.last(), null, server.url("/mine/v1").toString()))
+        }
+        await { !vm.modelsLoading && vm.models.size == 3 }
+        rule.runOnUiThread { vm.modelSheet = true }; shot("17_models")
+        rule.onNodeWithText("المجاني فقط").performClick()
+        rule.onNodeWithText("paid/one").assertDoesNotExist()
+        rule.runOnUiThread { vm.chooseModel("paid/one"); vm.modelSheet = false; vm.send("هلا") }
+        await { !vm.running && vm.messages.size == 2 }
+        rule.onNodeWithText("أنا البديل").assertExists()
+        rule.onNodeWithText("كمّل بدلاً منه", substring = true).assertExists(); shot("18_stood_in")
+        rule.runOnUiThread { vm.chooseBackup(false); vm.send("ثانية") }
+        await { !vm.running && vm.messages.size == 4 }
+        org.junit.Assert.assertTrue(vm.messages.last().error!!, "429" in vm.messages.last().error!! && vm.stoodIn == null)
+        rule.runOnUiThread { vm.chooseBackup(true); vm.deleteChat(vm.chats.first()) }
+        await { vm.chats.isEmpty() }
+        server.shutdown()
+    }
+
     /** Point the built-in model at another server, send, and the written system prompt goes along. No key anywhere. */
     @Test fun builtInModelAndSystemPrompt() {
         val server = okhttp3.mockwebserver.MockWebServer()

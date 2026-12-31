@@ -169,6 +169,48 @@ class CoreTest {
         assertTrue(runner().run(agent("hermes"), ep(), emptyList(), Ev()).error!!.contains("3 محاولات"))
     }
 
+    @Test fun aFreeModelFinishesTheTurn() = runBlocking {
+        val tools = ToolRunner(SafFs(RuntimeEnvironment.getApplication().contentResolver, { emptyList() }, {}), db, http)
+        val used = ArrayList<String>()
+        val ev = object : RunEvents {
+            override fun onDelta(text: String, reasoning: String) = Unit
+            override suspend fun onMessage(m: Msg) = Unit
+            override suspend fun approve(a: Approval) = true
+            override fun onSwitch(to: Endpoint) { used += to.model }
+        }
+        suspend fun turn() = Runner(llm, tools, { BUILT_IN_AGENTS }, backups = { listOf(it.copy(model = "b1"), it.copy(model = "b2")) }) { "sys" }.run(agent("hermes"), ep(), listOf(Msg(role = "user", content = "hi")), ev)
+        fun fail(code: Int) = MockResponse().setResponseCode(code).setBody("""{"error":{"message":"no"}}""")
+        // The first backup is busy too. The second one calls a tool, and then also gives the answer.
+        server.enqueue(fail(429)); server.enqueue(fail(503)); server.enqueue(call("ask_agent", """{"agent":"nobody","task":"x"}""")); server.enqueue(text("done"))
+        assertEquals("done", turn().content)
+        assertEquals(listOf("b1", "b2"), used)
+        assertEquals(listOf("m", "b1", "b2", "b2"), List(4) { JSONObject(server.takeRequest().body.readUtf8()).getString("model") })
+        // Nobody answers: the user reads why their own model failed.
+        used.clear(); server.enqueue(fail(429)); server.enqueue(fail(503)); server.enqueue(fail(503))
+        assertEquals(429, runCatching { turn() }.exceptionOrNull().let { (it as LlmException).status })
+        assertEquals("m", used.last()); repeat(3) { server.takeRequest() }
+        // A refused key is the user's to fix; another model must not hide it.
+        used.clear(); server.enqueue(fail(401))
+        assertEquals(401, runCatching { turn() }.exceptionOrNull().let { (it as LlmException).status })
+        assertTrue(used.isEmpty())
+    }
+
+    @Test fun modelsAreRankedByName() {
+        val l = listOf("nvidia/nemotron-3-nano-omni:free", "meta/llama-3.3-70b:free", "z-ai/glm-5.3:free", "openai/gpt-oss-120b:free", "minimax/minimax-m3", "meta/llama-guard-4:free", "x/unknown")
+        assertEquals(listOf("z-ai/glm-5.3:free", "openai/gpt-oss-120b:free", "meta/llama-3.3-70b:free"), l.filter { isFree(it) && canStandIn(it) }.sortedByDescending(::strength))
+        assertTrue(strength(l[0]) < 0 && strength(l[4]) > 0 && strength(l[6]) == 0)
+    }
+
+    @Test fun filmCodeGetsHelpersAndReadableErrors() {
+        val code = "```js\nfunction draw(ctx, t) {\n  ctx.moveTo(1);\n}\n```"
+        val sent = filmCode(code)
+        assertTrue(sent.lines()[1] == "function draw(ctx, t) {" && "```" !in sent && "function eye(" in sent.lines()[0] && sent.lines().size == 5)
+        java.io.File("build/film.js").writeText(sent) // run in a real browser by hand
+        val e = filmError("The scene code failed: TypeError: 2 arguments required\n at draw (eval at film (about:blank:1:464), <anonymous>:5:7)", code)
+        assertTrue(e, "line 2 of your code: ctx.moveTo(1);" in e)
+        assertEquals("busy", filmError("busy", code))
+    }
+
     @Test fun cloudFilesAreMadeWithoutAskingAndEditedInPlace() = runBlocking {
         val id = "A".repeat(20)
         fun file() = MockResponse().setBody("""{"id":"$id","name":"a.html","size":9,"url":"https://s.dev/f/$id/a.html"}""")
