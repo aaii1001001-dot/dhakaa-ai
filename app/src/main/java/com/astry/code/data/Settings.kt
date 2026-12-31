@@ -68,7 +68,7 @@ class Settings(ctx: Context, private val vault: Vault = Vault()) {
     var reviewAdded get() = p.getBoolean("reviewAdded", false); set(v) = p.edit().putBoolean("reviewAdded", v).apply()
     var cloudAdded get() = p.getBoolean("cloudAdded", false); set(v) = p.edit().putBoolean("cloudAdded", v).apply()
 
-    fun model(provider: String) = s("model_$provider", if (provider == "astry") com.astry.code.llm.ASTRY_MODEL else "")
+    fun model(provider: String) = s("model_$provider", when (provider) { "astry" -> com.astry.code.llm.ASTRY_MODEL; "caesar" -> com.astry.code.llm.CAESAR; else -> "" })
     fun setModel(provider: String, m: String) = put("model_$provider", m)
     fun key(provider: String): String = s("key_$provider").let { if (it.isEmpty()) "" else vault.open(it).orEmpty() }
     fun hasKey(provider: String) = s("key_$provider").isNotEmpty()

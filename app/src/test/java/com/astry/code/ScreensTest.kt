@@ -179,6 +179,17 @@ class ScreensTest {
         shot("8_provider")
     }
 
+    @Test fun caesarSheets() {
+        val names = com.astry.code.llm.CAESARS.map { it.name }
+        rule.runOnUiThread { vm.showForTest(com.astry.code.llm.PROVIDERS.first { it.id == "caesar" }, names + "claude-opus-5.6") ; vm.modelSheet = true }
+        shot("19_caesar")
+        names.forEach { rule.onAllNodesWithText(it).onLast().assertExists() }
+        rule.onNodeWithText("الأقوى · مدفوع من رصيدك", substring = true).assertExists()
+        rule.runOnUiThread { vm.modelSheet = false; vm.providerSheet = true }
+        rule.onNodeWithText("وسيط مستقل", substring = true).assertExists(); shot("20_caesar_key")
+        rule.runOnUiThread { vm.providerSheet = false }
+    }
+
     /** The user's own server is out of quota, so the built-in model answers and the chat says so. */
     @Test fun builtInModelStandsIn() {
         val server = okhttp3.mockwebserver.MockWebServer()

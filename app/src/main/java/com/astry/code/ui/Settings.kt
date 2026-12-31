@@ -63,6 +63,7 @@ import com.astry.code.agent.skillName
 import com.astry.code.data.Agent
 import com.astry.code.data.Skill
 import com.astry.code.llm.PROVIDERS
+import com.astry.code.llm.caesar
 import com.astry.code.llm.isFree
 import com.astry.code.llm.strength
 import java.util.UUID
@@ -106,7 +107,7 @@ fun ModelSheet(vm: AppVm) = Sheet("اختر النموذج", { vm.modelSheet = f
         vm.modelsError?.let { e -> item { Column(Modifier.fillMaxWidth().padding(8.dp), Arrangement.spacedBy(10.dp)) { Text(e, color = Red, fontSize = 14.sp); PillBtn("إعادة المحاولة", solid = false) { vm.loadModels() } } } }
         items(shown, key = { it }) { m ->
             val s = strength(m)
-            RowItem(m, listOfNotNull(if (isFree(m)) "مجاني" else null, if (s >= 6) "من الأقوى للكود والوكلاء" else if (s < 0) "صغير: للأسئلة السريعة، يتعثر في الألعاب والفيديو" else null).joinToString(" · ").ifEmpty { null }, trailing = { if (m == vm.model) Icon(Icons.Rounded.Check, "المختار", tint = Ice) }) { vm.chooseModel(m); vm.modelSheet = false }
+            RowItem(m, caesar(m)?.let { "${it.about} · مبني على \u2068${it.base}\u2069" } ?: listOfNotNull(if (isFree(m)) "مجاني" else null, if (s >= 6) "من الأقوى للكود والوكلاء" else if (s < 0) "صغير: للأسئلة السريعة، يتعثر في الألعاب والفيديو" else null).joinToString(" · ").ifEmpty { null }, trailing = { if (m == vm.model) Icon(Icons.Rounded.Check, "المختار", tint = Ice) }) { vm.chooseModel(m); vm.modelSheet = false }
         }
         // Some servers don't publish a list; the exact name can still be typed.
         if (q.isNotBlank() && q.trim() !in vm.models) item { RowItem("استخدم «${q.trim()}»", "اسم نموذج غير موجود في القائمة", Icons.Rounded.Add) { vm.chooseModel(q.trim()); vm.modelSheet = false } }
@@ -135,7 +136,8 @@ fun ProviderSheet(vm: AppVm) = Sheet("المزود", { vm.providerSheet = false 
             Text("نماذج جاهزة في التطبيق: Nova للاستخدام اليومي، وPro للكود والمهام الصعبة ويستهلك الحصة أسرع 3 مرات. لا تحتاج مفتاحاً، ولها حد يومي مجاني. تمر رسائلك عبر سيرفر ASTRY على Cloudflare.", color = Dim, fontSize = 14.sp, lineHeight = 22.sp)
             Field(url, { url = it }, "رابط السيرفر: astry-server.xxx.workers.dev", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
         } else Field(key, { key = it }, if (has) "المفتاح محفوظ. اكتب مفتاحاً جديداً لتغييره" else "مفتاح API", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), transform = PasswordVisualTransformation())
-        if (p.id != "astry") Text("يُشفَّر المفتاح ويبقى في هذا الهاتف، ولا يُرسل إلا إلى ${p.name}.", color = Dim, fontSize = 13.sp)
+        if (p.id == "caesar") Text("سيزر 1.3 و1.5 و5.5 و6.8 تعمل عبر موقع APInex، وهو وسيط مستقل عن ASTRY وعن أصحاب النماذج. تمر رسائلك عليه، فلا ترسل فيها كلمات مرور أو أشياء خاصة. المفتاح يبدأ بـ sk-apx.", color = Dim, fontSize = 14.sp, lineHeight = 22.sp)
+        if (p.id != "astry") Text("يُشفَّر المفتاح ويبقى في هذا الهاتف، ولا يُرسل إلا إلى ${if (p.id == "caesar") "APInex" else p.name}.", color = Dim, fontSize = 13.sp)
         error?.let { Text(it, color = Red, fontSize = 14.sp) }
         PillBtn("حفظ واتصال", Modifier.fillMaxWidth()) {
             error = vm.chooseProvider(p, key.ifBlank { null }, url)

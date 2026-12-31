@@ -195,6 +195,21 @@ class CoreTest {
         assertTrue(used.isEmpty())
     }
 
+    @Test fun caesarNamesReachTheProviderAsItsOwnIds() = runBlocking {
+        val p = PROVIDERS.first { it.id == "caesar" }
+        for (c in CAESARS) {
+            server.enqueue(text("ok"))
+            llm.chat(Endpoint(p, server.url("/v1").toString(), "k", c.name), "s", listOf(Msg(role = "user", content = "hi")), JSONArray()) { _, _ -> }
+            val r = server.takeRequest()
+            assertEquals(c.id, JSONObject(r.body.readUtf8()).getString("model")); assertEquals("Bearer k", r.getHeader("Authorization"))
+        }
+        assertEquals(listOf(true, true, true, false), CAESARS.map { isFree(it.name) })
+        // A firewall page is not shown to the user as a bad key.
+        server.enqueue(MockResponse().setResponseCode(403).setBody("<!DOCTYPE html><title>Attention</title>"))
+        val x = runCatching { llm.models(Endpoint(p, server.url("/v1").toString(), "k", "")) }.exceptionOrNull() as LlmException
+        assertTrue(x.message!!, x.status == 503 && "<" !in x.message!! && "المفتاح" !in x.message!!)
+    }
+
     @Test fun modelsAreRankedByName() {
         val l = listOf("nvidia/nemotron-3-nano-omni:free", "meta/llama-3.3-70b:free", "z-ai/glm-5.3:free", "openai/gpt-oss-120b:free", "minimax/minimax-m3", "meta/llama-guard-4:free", "x/unknown")
         assertEquals(listOf("z-ai/glm-5.3:free", "openai/gpt-oss-120b:free", "meta/llama-3.3-70b:free"), l.filter { isFree(it) && canStandIn(it) }.sortedByDescending(::strength))

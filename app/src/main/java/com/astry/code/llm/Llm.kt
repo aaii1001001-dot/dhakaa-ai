@@ -38,6 +38,7 @@ const val ASTRY_MODEL = "ASTRY Nova 1.0"
 
 val PROVIDERS = listOf(
     Provider("astry", "ASTRY", BuildConfig.ASTRY_URL, needsKey = false),
+    Provider("caesar", "\u200FASTRY سيزر", "https://api.apinex.bond/v1", "https://apinex.bond/keys"),
     Provider("opencode", "OpenCode Zen", "https://opencode.ai/zen/v1", "https://opencode.ai/auth"),
     Provider("nous", "Nous (Hermes)", "https://inference-api.nousresearch.com/v1", "https://portal.nousresearch.com"),
     Provider("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "https://openrouter.ai/keys"),
@@ -48,6 +49,20 @@ val PROVIDERS = listOf(
     Provider("groq", "Groq", "https://api.groq.com/openai/v1", "https://console.groq.com/keys"),
     Provider("custom", "خادمك الخاص", "", needsKey = false),
 )
+
+/** A model shown under ASTRY's name. [id] is what APInex calls it and [base] is what it is, which the app always shows. */
+data class Caesar(val name: String, val id: String, val base: String, val about: String)
+
+/** The names begin with a mark that keeps "ASTRY" first on a right-to-left line. All four accept images and tools, by the provider's public catalogue. */
+val CAESARS = listOf(
+    Caesar("\u200FASTRY سيزر 1.3", "free/glm-5.3-flash", "GLM 5.3 Flash", "سريع · مجاني"),
+    Caesar("\u200FASTRY سيزر 1.5", "free/qwen-3.8-max", "Qwen 3.8 Max", "متوسط · مجاني"),
+    Caesar("\u200FASTRY سيزر 5.5", "free/kimi-k3", "Kimi K3", "قوي · مجاني"),
+    Caesar("\u200FASTRY سيزر 6.8", "glm-5.4", "GLM 5.4", "الأقوى · مدفوع من رصيدك"),
+)
+const val CAESAR = "\u200FASTRY سيزر 5.5"
+
+fun caesar(model: String) = CAESARS.firstOrNull { it.name == model }
 
 /** Where a request goes. */
 data class Endpoint(val provider: Provider, val url: String, val key: String, val model: String, val effort: Int = 0, val device: String = "")
@@ -121,7 +136,7 @@ class LlmClient(base: OkHttpClient) {
 
     /** Streams one assistant turn. [onDelta] receives the text and reasoning accumulated so far. */
     suspend fun chat(e: Endpoint, system: String, history: List<Msg>, tools: JSONArray, onDelta: (String, String) -> Unit): Msg {
-        val body = JSONObject().put("model", e.model).put("stream", true).put("messages", encode(system, history, e.provider.id))
+        val body = JSONObject().put("model", caesar(e.model)?.id ?: e.model).put("stream", true).put("messages", encode(system, history, e.provider.id))
         if (tools.length() > 0) body.put("tools", tools)
         if (e.effort > 0) body.put("reasoning_effort", if (e.effort == 1) "medium" else "high")
         return try {
@@ -178,6 +193,8 @@ class LlmClient(base: OkHttpClient) {
         val detail = runCatching { errorText(JSONObject(raw)) }.getOrNull() ?: raw.take(200)
         // The ASTRY server already explains itself in Arabic, and it has no key to blame.
         if (e.provider.id == "astry" && detail.isNotBlank() && r.header("Content-Type").orEmpty().contains("json")) return LlmException(detail, r.code)
+        // A firewall's web page, not the model's answer: the key is not to blame, and a backup may step in.
+        if (raw.trimStart().startsWith("<")) return LlmException("${e.provider.name}: حماية الموقع رفضت الاتصال (${r.code}). أعد المحاولة، أو بدّل بين الواي فاي وبيانات الجوال.", 503)
         val lead = when (r.code) {
             401, 403 -> "المفتاح مرفوض. راجع مفتاح API في الإعدادات."
             402 -> "رصيد حسابك لدى المزود لا يكفي."
@@ -343,10 +360,10 @@ private val STRONG = listOf(
 private val SMALL = Regex("(?<![a-z])(nano|mini|tiny|lite|small|micro)(?![a-z])|(?<![\\d.])([1-9]|1\\d)b(?![a-z])")
 private val NOT_CHAT = Regex("guard|safety|embed|rerank|ocr|whisper|tts|image|audio|moderation|lyria|router|/free")
 
-fun isFree(model: String) = model.endsWith(":free")
+fun isFree(model: String) = model.endsWith(":free") || (caesar(model)?.id ?: model).startsWith("free/")
 
 /** A rough order by name for coding and agent work, not a measurement. Below zero: too small for long tasks. */
-fun strength(model: String): Int = model.lowercase().let { m ->
+fun strength(model: String): Int = if (caesar(model) != null) 20 else model.lowercase().let { m ->
     if (NOT_CHAT.containsMatchIn(m) || SMALL.containsMatchIn(m)) -1 else STRONG.firstOrNull { it.first.containsMatchIn(m) }?.second ?: 0
 }
 

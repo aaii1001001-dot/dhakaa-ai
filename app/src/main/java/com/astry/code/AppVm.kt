@@ -48,9 +48,12 @@ import com.astry.code.files.SafFs
 import com.astry.code.llm.ASTRY_MODEL
 import com.astry.code.llm.Endpoint
 import com.astry.code.llm.LlmClient
+import com.astry.code.llm.LlmException
 import com.astry.code.llm.PROVIDERS
 import com.astry.code.llm.Provider
 import com.astry.code.llm.astryUrl
+import com.astry.code.llm.CAESARS
+import com.astry.code.llm.caesar
 import com.astry.code.llm.canStandIn
 import com.astry.code.llm.checkUrl
 import com.astry.code.llm.isFree
@@ -335,7 +338,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     private suspend fun title(e: Endpoint, chat: Long, user: Msg) {
         if (user.content.length < 12) return
-        val t = runCatching { llm.chat(e.copy(effort = 0, model = if (e.provider.id == "astry") ASTRY_MODEL else e.model), TITLE_PROMPT, listOf(Msg(role = "user", content = user.content.take(2000))), JSONArray()) { _, _ -> } }.getOrNull()
+        val t = runCatching { llm.chat(e.copy(effort = 0, model = when (e.provider.id) { "astry" -> ASTRY_MODEL; "caesar" -> CAESARS.first().name; else -> e.model }), TITLE_PROMPT, listOf(Msg(role = "user", content = user.content.take(2000))), JSONArray()) { _, _ -> } }.getOrNull()
             ?.content?.trim()?.lineSequence()?.firstOrNull()?.trim('"', '«', '»', ' ')?.take(70)
         if (!t.isNullOrBlank()) withContext(Dispatchers.IO) { db.rename(chat, t) }
     }
@@ -360,6 +363,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         buildString {
             append(BASE_PROMPT).append("\n\n# Your role: ${x.name}\n").append(x.prompt)
             append("\n\nToday is ${LocalDate.now()}.")
+            if (provider.id == "caesar") caesar(model)?.let { append(" The app calls you ${it.name}. You run on the model ${it.base}; say so if asked.") }
             if (userName.isNotBlank()) append(" The user's name is $userName.")
             if ("save_cloud_file" in x.tools) append(CLOUD_PROMPT)
             if ("make_video" in x.tools) append(VIDEO_PROMPT)
@@ -398,6 +402,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         return null
     }
 
+    @androidx.annotation.VisibleForTesting internal fun showForTest(p: Provider, l: List<String>) { provider = p; model = set.model(p.id); models = l }
+
     private fun device(p: Provider) = if (p.id == "astry") set.device else ""
     fun hasKey(p: Provider) = set.hasKey(p.id)
     fun ready() = checkUrl(url(provider)) == null && (!provider.needsKey || hasKey(provider))
@@ -409,7 +415,14 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         val p = provider
         modelsJob = viewModelScope.launch {
             try {
-                val l = llm.models(Endpoint(p, url(p), set.key(p.id), "", device = device(p)))
+                val named = if (p.id == "caesar") CAESARS.map { it.name } else emptyList()
+                val l = named + try {
+                    llm.models(Endpoint(p, url(p), set.key(p.id), "", device = device(p)))
+                } catch (x: LlmException) {
+                    // The named models are known without the list, so only a refused key matters here.
+                    if (named.isEmpty() || x.status == 401) throw x
+                    emptyList()
+                }
                 models = l
             } catch (e: CancellationException) {
                 throw e
