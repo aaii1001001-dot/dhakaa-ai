@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -56,7 +57,8 @@ fun Preview(vm: AppVm, url: String) {
             RoundBtn(Icons.Rounded.Refresh, "إعادة التحميل") { errors.clear(); loading = true; web?.reload() }
             RoundBtn(Icons.Rounded.OpenInBrowser, "فتح في المتصفح") { outside(Uri.parse(url)) }
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        // Without the clip a page's background is painted over the bar above it.
+        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             AndroidView({ c ->
                 WebView(c).apply {
                     setBackgroundColor(android.graphics.Color.BLACK)

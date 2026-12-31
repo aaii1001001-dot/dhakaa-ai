@@ -507,7 +507,7 @@ private fun Drawer(vm: AppVm) {
                         ) {
                             val ag = vm.agents.firstOrNull { it.id == c.agentId }
                             if (ag != null) Avatar(ag, 26.dp) else Icon(Icons.AutoMirrored.Outlined.Chat, null, Modifier.size(22.dp), tint = Dim)
-                            Text(c.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp)
+                            Text(c.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 16.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Right)
                             RoundBtn(Icons.Rounded.MoreVert, "خيارات ${c.title}", tint = Faint, iconSize = 18.dp) { menu = c.id }
                         }
                         DropdownMenu(menu == c.id, { menu = null }, shape = RoundedCornerShape(18.dp), containerColor = Card) {
