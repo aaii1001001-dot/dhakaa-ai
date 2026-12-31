@@ -31,7 +31,7 @@ class CoreTest {
     private val llm = LlmClient(http)
     private fun ep(effort: Int = 0) = Endpoint(PROVIDERS.last(), server.url("/v1").toString(), "k", "m", effort)
     private fun sse(vararg l: String) = MockResponse().setHeader("Content-Type", "text/event-stream").setBody(l.joinToString("") { "data: $it\n\n" })
-    private fun text(s: String) = sse("""{"choices":[{"delta":{"content":"$s"}}]}""", """{"choices":[{"delta":{},"finish_reason":"stop"}]}""", "[DONE]")
+    private fun text(s: String) = sse("""{"choices":[{"delta":{"content":${JSONObject.quote(s)}}}]}""", """{"choices":[{"delta":{},"finish_reason":"stop"}]}""", "[DONE]")
     private fun call(name: String, args: String, id: String = "c1") = sse(
         JSONObject().put("choices", JSONArray().put(JSONObject().put("delta", JSONObject().put("tool_calls", JSONArray().put(JSONObject().put("index", 0).put("id", id).put("function", JSONObject().put("name", name).put("arguments", args.take(5)))))))).toString(),
         JSONObject().put("choices", JSONArray().put(JSONObject().put("delta", JSONObject().put("tool_calls", JSONArray().put(JSONObject().put("index", 0).put("function", JSONObject().put("arguments", args.drop(5)))))))).toString(),
@@ -188,6 +188,27 @@ class CoreTest {
         assertEquals("/v1/review", r[2].path); assertEquals(20, JSONObject(r[2].body.readUtf8()).getString("id").length)
         assertEquals("/v1/files/$id", r[4].path)
         assertEquals("<b>2</b>", JSONObject(r[5].body.readUtf8()).getString("content"))
+    }
+
+    @Test fun pageWrittenInTheChatBecomesAFile() = runBlocking {
+        val id = "B".repeat(20)
+        val page = "<!DOCTYPE html>\n<html dir=\"rtl\"><head><title>نيون درفت!</title></head><body><script>const a = `x`;</script></body>\n</html>"
+        fun file() = MockResponse().setBody("""{"id":"$id","name":"a.html","size":9,"url":"https://s.dev/f/$id/a.html"}""")
+        val tools = ToolRunner(SafFs(RuntimeEnvironment.getApplication().contentResolver, { emptyList() }, {}), db, http, Cloud(http, { server.url("/v1").toString() }, { "dev" }))
+        // This model refuses tools, so it is asked again without them.
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":{"message":"No endpoints found that support tool use."}}"""))
+        server.enqueue(text("تفضل اللعبة:\n```html\n$page\n```\nاستمتع")); server.enqueue(file()); server.enqueue(MockResponse().setBody("""{"problems":[],"seen":true}"""))
+        val ev = Ev()
+        Runner(llm, tools, { BUILT_IN_AGENTS }) { "sys" }.run(agent("hermes"), ep(), listOf(Msg(role = "user", content = "x")), ev)
+        assertEquals(listOf("assistant", "tool"), ev.msgs.map { it.role })
+        assertFalse("<html" in ev.msgs[0].content); assertTrue("تفضل" in ev.msgs[0].content && "استمتع" in ev.msgs[0].content)
+        assertEquals(listOf("https://s.dev/f/$id/a.html"), cloudLinks(ev.msgs[1].content))
+        assertTrue(JSONObject(server.takeRequest().body.readUtf8()).has("tools")); assertFalse(JSONObject(server.takeRequest().body.readUtf8()).has("tools"))
+        JSONObject(server.takeRequest().body.readUtf8()).let { assertEquals(page, it.getString("content")); assertEquals("نيون-درفت.html", it.getString("name")) }
+        // Unfenced pages count; fragments, half pages and prose about HTML don't.
+        fun saved(s: String) = pastedPage(Msg(role = "assistant", content = s))
+        assertNotNull(saved(page))
+        listOf("```html\n<div>x</div>\n```", "```html\n<!doctype html><html><body>", "استخدم `<html>` ثم `</html>` في الملف").forEach { assertNull(it, saved(it)) }
     }
 
     /** A small MCP server: sessions, both answer formats, and three kinds of tool. */

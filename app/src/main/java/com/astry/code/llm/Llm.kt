@@ -127,6 +127,11 @@ class LlmClient(base: OkHttpClient) {
         return try {
             send(e, body, onDelta)
         } catch (x: LlmException) {
+            // Some free models can't call tools at all. They can still answer, and a page they write is saved by the runner.
+            if (x.status in setOf(400, 404) && body.has("tools") && NO_TOOLS.containsMatchIn(x.message.orEmpty())) {
+                body.remove("tools")
+                return send(e, body, onDelta)
+            }
             // Models without adjustable thinking reject the parameter; the request is still valid without it.
             if (x.status != 400 || !body.has("reasoning_effort") || !Regex("reasoning|effort|think", RegexOption.IGNORE_CASE).containsMatchIn(x.message.orEmpty())) throw x
             body.remove("reasoning_effort")
@@ -252,6 +257,7 @@ class LlmClient(base: OkHttpClient) {
         private const val BUDGET = 400_000
         /** The connection was lost, as opposed to a refusal by the server. */
         private const val CUT = -1
+        private val NO_TOOLS = Regex("support (?:for )?(?:tool|function)|(?:tools?|functions?)(?: use| calling| choice)? (?:is|are) not supported|not support (?:tool|function)", RegexOption.IGNORE_CASE)
         private const val RETRY_MS = 1500L
         /** The ASTRY server refuses requests over 200,000 characters. */
         private const val ASTRY_BUDGET = 120_000

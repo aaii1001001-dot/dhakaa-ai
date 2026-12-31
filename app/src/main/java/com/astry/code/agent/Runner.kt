@@ -24,6 +24,20 @@ interface RunEvents {
     suspend fun approve(a: Approval): Boolean
 }
 
+private val PAGE = Regex("(?:```[\\w-]*[ \\t]*\\r?\\n)?((?:<!doctype html[^>]*>\\s*)?<html[\\s>].*?</html>)[ \\t]*(?:\\r?\\n```|(?=\\s*(?:\\n|$)))", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+private val TITLE = Regex("<title>([^<]{1,60})</title>", RegexOption.IGNORE_CASE)
+
+/** Some models write a whole page in the chat instead of calling the tool. The page becomes that call, so the user still gets a file. */
+internal fun pastedPage(m: Msg): Msg? {
+    if (m.toolCalls != null || m.error != null) return null
+    val hit = PAGE.findAll(m.content).lastOrNull() ?: return null
+    val code = hit.groupValues[1]
+    val title = TITLE.find(code)?.groupValues?.get(1)?.replace(Regex("[^\\p{L}\\p{N} _-]"), "")?.trim()?.replace(Regex("\\s+"), "-").orEmpty()
+    val args = JSONObject().put("name", title.ifEmpty { "page" } + ".html").put("content", code)
+    val call = JSONObject().put("id", "call_${System.nanoTime()}").put("type", "function").put("function", JSONObject().put("name", "save_cloud_file").put("arguments", args.toString()))
+    return m.copy(content = m.content.removeRange(hit.range).trim(), toolCalls = org.json.JSONArray().put(call))
+}
+
 /** The agent loop: ask the model, run the tools it calls, feed results back, repeat until it answers. */
 class Runner(private val llm: LlmClient, private val tools: ToolRunner, private val agents: () -> List<Agent>, private val apps: () -> List<Mcp> = { emptyList() }, private val system: suspend (Agent) -> String) {
 
@@ -38,7 +52,9 @@ class Runner(private val llm: LlmClient, private val tools: ToolRunner, private 
         val prompt = system(agent)
         var broken = 0
         repeat(MAX_STEPS) {
-            val reply = llm.chat(endpoint, prompt, history, schemas, ev::onDelta)
+            val answer = llm.chat(endpoint, prompt, history, schemas, ev::onDelta)
+            val pasted = if ("save_cloud_file" in allowed) pastedPage(answer) else null
+            val reply = pasted ?: answer
             ev.onMessage(reply); history += reply
             val calls = reply.toolCalls.objects()
             if (calls.isEmpty()) return reply
@@ -47,6 +63,8 @@ class Runner(private val llm: LlmClient, private val tools: ToolRunner, private 
             val results = if (quick) coroutineScope { calls.map { c -> async { exec(agent, endpoint, c, allowed, linked, ev) } }.awaitAll() }
             else reviewed(calls.map { exec(agent, endpoint, it, allowed, linked, ev) }, reviews)
             results.forEach { ev.onMessage(it); history += it }
+            // The page is delivered and nothing is wrong with it, so there is nothing left to ask the model.
+            if (pasted != null && results.none { it.content.startsWith("Error:") || "\n- " in it.content }) return reply
             if (broken == 3) return Msg(role = "assistant", error = "لم يستطع النموذج إكمال طلب الأداة بعد 3 محاولات. اطلب العمل على أجزاء أصغر، أو اختر نموذجاً أقوى مثل ASTRY Pro.").also { ev.onMessage(it) }
         }
         return Msg(role = "assistant", error = "وصل الوكيل إلى حد $MAX_STEPS خطوة. اكتب «أكمل» ليتابع.").also { ev.onMessage(it) }
@@ -109,5 +127,5 @@ class Runner(private val llm: LlmClient, private val tools: ToolRunner, private 
         }
     }
 
-    private companion object { const val MAX_STEPS = 40; const val MAX_REVIEWS = 3; val MAKERS = setOf("save_cloud_file", "edit_cloud_file", "make_video") }
+    internal companion object { const val MAX_STEPS = 40; const val MAX_REVIEWS = 3; val MAKERS = setOf("save_cloud_file", "edit_cloud_file", "make_video") }
 }

@@ -166,7 +166,7 @@ fun VoiceMode(vm: AppVm, onClose: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding().padding(24.dp), Arrangement.Center, Alignment.CenterHorizontally) {
         Spacer(Modifier.weight(1f))
         Logo(220.dp, Modifier.clickable(remember { MutableInteractionSource() }, null, onClickLabel = "تكلم") { if (rec.listening) rec.stop() else if (!vm.running) listen() }, breathing = rec.listening || vm.running || speaking)
-        Text(if (rec.listening) "أسمعك…" else if (vm.running) "${vm.agent.name} يفكر…" else if (speaking) "${vm.agent.name} يتكلم" else "اضغط على الشعار وتكلم", Modifier.padding(top = 24.dp), fontSize = 20.sp, fontWeight = FontWeight.Medium)
+        Text(if (rec.listening) "أسمعك…" else if (vm.running) "\u200F${vm.agent.name} يفكر…" else if (speaking) "\u200F${vm.agent.name} يتكلم" else "اضغط على الشعار وتكلم", Modifier.padding(top = 24.dp), fontSize = 20.sp, fontWeight = FontWeight.Medium)
         Text(note ?: heard, Modifier.padding(top = 10.dp).heightIn(min = 56.dp), color = Dim, textAlign = TextAlign.Center, maxLines = 4)
         Spacer(Modifier.weight(1f))
         RoundBtn(Icons.Rounded.Close, "إنهاء المحادثة الصوتية", bg = CardHigh, size = 64.dp, onClick = close)
