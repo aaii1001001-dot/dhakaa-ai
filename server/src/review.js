@@ -1,3 +1,74 @@
+/**
+ * Runs inside a second, hidden copy of the page: presses every control once and swipes, like someone trying it out.
+ * Reports errors, buttons that nothing listens to, and a game whose picture never changes. Kept free of outside references.
+ */
+function play() {
+  const found = [];
+  const heard = new WeakSet();
+  const pressed = new WeakSet();
+  const note = (s) => { if (found.length < 5 && !found.includes(s)) found.push(s); };
+  let doing = "opening the page";
+  let frames = 0;
+  addEventListener("error", (e) => e.message && note(`JavaScript error after ${doing}: ${e.message} (line ${e.lineno})`));
+  addEventListener("unhandledrejection", (e) => { if (e.reason?.name !== "NotAllowedError") note(`Unhandled promise rejection after ${doing}: ${e.reason?.message ?? e.reason}`); });
+  const listen = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (type, ...rest) {
+    if (/^(click|pointer|mouse|touch|change|input|submit)/.test(type)) heard.add(this ?? window);
+    return listen.call(this ?? window, type, ...rest);
+  };
+  const raf = window.requestAnimationFrame;
+  window.requestAnimationFrame = (f) => { frames++; return raf.call(window, f); };
+  window.alert = () => {}; window.confirm = () => true; window.prompt = () => "1"; window.open = () => null; window.print = () => {};
+  const dead = (b) => {
+    if (b.closest("form,label,a[href],[popovertarget],[commandfor]") || b.matches("input,select,summary")) return false;
+    for (let p = b; p; p = p.parentElement) if (heard.has(p) || ["click", "pointerdown", "pointerup", "mousedown", "touchstart", "touchend"].some((k) => p["on" + k])) return false;
+    return !heard.has(document) && !heard.has(window) && !document.onclick && !window.onclick;
+  };
+  const touch = (el, x, y, x2, y2) => {
+    const at = (kind, cx, cy) => {
+      const o = { bubbles: true, cancelable: true, clientX: cx, clientY: cy, pointerId: 1, isPrimary: true, pointerType: "touch" };
+      el.dispatchEvent(new PointerEvent(`pointer${kind}`, o));
+      const p = [new Touch({ identifier: 1, target: el, clientX: cx, clientY: cy })];
+      el.dispatchEvent(new TouchEvent({ down: "touchstart", move: "touchmove", up: "touchend" }[kind], { bubbles: true, cancelable: true, touches: kind === "up" ? [] : p, targetTouches: kind === "up" ? [] : p, changedTouches: p }));
+    };
+    at("down", x, y); at("move", (x + x2) / 2, (y + y2) / 2); at("move", x2, y2); at("up", x2, y2);
+  };
+  const looks = new Set();
+  const stage = () => [...document.querySelectorAll("canvas")].find((c) => { const r = c.getBoundingClientRect(); return r.width * r.height > innerWidth * innerHeight * 0.4; });
+  const snap = () => { const c = stage(); if (!c) return; try { looks.add(c.getContext("2d") ? c.toDataURL("image/jpeg", 0.3) : Math.random()); } catch { looks.add(Math.random()); } };
+  let steps = 0;
+  const step = () => {
+    if (steps++ >= 14) {
+      if (frames > 20 && stage() && looks.size === 1) note("The game's canvas showed the same picture the whole time, although its buttons were pressed and it was swiped.");
+      parent.postMessage({ astryPlay: found }, "*");
+      return;
+    }
+    setTimeout(step, 220);
+    snap();
+    const next = [...document.querySelectorAll("button,[role=button],[onclick],input[type=button],input[type=checkbox],summary")].find((b) => {
+      const r = b.getBoundingClientRect(); const s = getComputedStyle(b);
+      return !pressed.has(b) && !b.disabled && r.width > 4 && r.height > 4 && s.visibility === "visible" && s.pointerEvents !== "none";
+    });
+    if (next) {
+      pressed.add(next);
+      const name = (next.innerText || next.getAttribute("aria-label") || next.id || next.tagName).trim().slice(0, 30);
+      doing = `pressing "${name}"`;
+      if (dead(next)) note(`The button "${name}" does nothing: no code listens to it.`);
+      const r = next.getBoundingClientRect(); const x = r.x + r.width / 2; const y = r.y + r.height / 2;
+      touch(next, x, y, x, y);
+      next.click();
+      return;
+    }
+    doing = "swiping and pressing the arrow keys";
+    const el = document.elementFromPoint(innerWidth / 2, innerHeight / 2) ?? document.body;
+    const [dx, dy, key] = [[0.25, 0, "ArrowRight"], [-0.25, 0, "ArrowLeft"], [0, -0.2, "ArrowUp"], [0, 0.2, " "]][steps % 4];
+    touch(el, innerWidth / 2, innerHeight / 2, innerWidth * (0.5 + dx), innerHeight * (0.5 + dy));
+    for (const k of ["keydown", "keyup"]) el.dispatchEvent(new KeyboardEvent(k, { key, code: key === " " ? "Space" : key, bubbles: true }));
+  };
+  const begin = () => setTimeout(step, 300);
+  if (document.readyState === "complete") begin(); else listen.call(window, "load", begin);
+}
+
 /** Runs inside the page being reviewed: measures what a screenshot can't prove. Kept free of outside references. */
 function probe() {
   const errors = [];
@@ -40,18 +111,31 @@ function probe() {
       const ratio = (a + 0.05) / (b + 0.05);
       if (ratio < 3 && dim.length < 4) dim.push(`${label} is hard to read: ${style.color} on ${back ? `rgb(${back})` : "white"}, contrast ${ratio.toFixed(1)} (needs 4.5).`);
     }
-    const out = document.createElement("i");
-    out.id = "astry-probe";
-    out.dataset.report = btoa(encodeURIComponent(JSON.stringify([...errors, ...found, ...cut, ...dim])));
-    document.body.appendChild(out);
+    // The page is played in a hidden copy, so the screenshot still shows it as the user first sees it.
+    const copy = document.createElement("iframe");
+    let over = false;
+    const done = (played) => {
+      if (over) return;
+      over = true;
+      copy.remove();
+      const out = document.createElement("i");
+      out.id = "astry-probe";
+      out.dataset.report = btoa(encodeURIComponent(JSON.stringify([...errors, ...played, ...found, ...cut, ...dim])));
+      document.body.appendChild(out);
+    };
+    addEventListener("message", (e) => { if (e.source === copy.contentWindow && Array.isArray(e.data?.astryPlay)) done(e.data.astryPlay); });
+    setTimeout(done, 7000, []);
+    copy.style.cssText = "position:fixed;inset:0;width:100%;height:100%;border:0;opacity:0;pointer-events:none;z-index:-1";
+    copy.src = location.pathname + "?probe=play";
+    document.body.appendChild(copy);
   };
   const later = () => setTimeout(measure, 1200);
   if (document.readyState === "complete") later(); else addEventListener("load", later);
 }
 
 /** Puts the probe before the page's own scripts, without moving the doctype from the top. */
-export function withProbe(html) {
-  const code = `<script>(${probe})()</script>`;
+export function withProbe(html, playing = false) {
+  const code = `<script>(${playing ? play : probe})()</script>`;
   const at = /<head\b[^>]*>/i.exec(html) ?? /<html\b[^>]*>/i.exec(html) ?? /<!doctype[^>]*>/i.exec(html);
   return at ? html.slice(0, at.index + at[0].length) + code + html.slice(at.index + at[0].length) : code + html;
 }
@@ -61,7 +145,7 @@ function measured(content) {
 }
 
 const SEE = {
-  page: "This is a phone screenshot (360 px wide) of a web page someone just built.",
+  page: "This is a phone screenshot (360 px wide) of a web page someone just built. It shows the page as it opens, before anyone touched it: a game is still on its start screen, so never report its gameplay as missing.",
   video: "These are six stills, in order from left to right and top to bottom, of a short silent video someone just made.",
 };
 

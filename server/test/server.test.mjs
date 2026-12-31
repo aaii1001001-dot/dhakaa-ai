@@ -180,6 +180,11 @@ test("reviews a page and a film, for their owner only", async () => {
   assert.deepEqual(r, { problems: ["JavaScript error: x", "Title is dark on dark (goal seen)"], seen: true });
   assert.equal((await post("/v1/review", { id: page.id }, "other-device")).status, 404);
   assert.doesNotMatch(await (await mf.dispatchFetch(page.url)).text(), /probe/);
+  // The copy that is played may only be framed by the file's own page; the public address by nobody.
+  const played = await mf.dispatchFetch(`${page.url}?probe=play`);
+  assert.match(played.headers.get("content-security-policy"), /frame-ancestors 'self'/);
+  assert.match(await played.text(), /<script>\(function play/);
+  assert.match((await mf.dispatchFetch(page.url)).headers.get("content-security-policy"), /frame-ancestors 'none'/);
   const film = await (await post("/v1/video", { code: "function draw(){}" }, "film-device")).json();
   assert.deepEqual(await (await post("/v1/review", { id: film.id }, "film-device")).json(), { problems: [], seen: true });
 });

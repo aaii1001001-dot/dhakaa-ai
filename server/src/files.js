@@ -112,12 +112,12 @@ export async function serveFile(request, env, id) {
   const { meta } = f;
   const { searchParams } = new URL(request.url);
   let { bytes } = f;
-  if (searchParams.has("probe") && extension(meta.name) === "html") bytes = new TextEncoder().encode(withProbe(new TextDecoder().decode(bytes)));
+  if (searchParams.has("probe") && extension(meta.name) === "html") bytes = new TextEncoder().encode(withProbe(new TextDecoder().decode(bytes), searchParams.get("probe") === "play"));
   const headers = new Headers({
     "content-type": TYPES[extension(meta.name)] ?? "application/octet-stream",
     "cache-control": "no-cache", "x-robots-tag": "noindex, nofollow", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "accept-ranges": "bytes",
     // Pages may be games or tools, but never a form that collects someone's details.
-    "content-security-policy": "form-action 'none'; frame-ancestors 'none'",
+    "content-security-policy": `form-action 'none'; frame-ancestors ${searchParams.get("probe") === "play" ? "'self'" : "'none'"}`,
   });
   if (searchParams.has("download")) headers.set("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(meta.name)}`);
   const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") ?? "");
@@ -162,7 +162,7 @@ export async function review(request, env) {
   }
   if (ext !== "html") return fail(400, "Only html and mp4 files can be reviewed");
   const r = await browse(env, "snapshot", {
-    url: `${link(request, body.id, meta.name)}?probe=1`, viewport: { width: 360, height: 740 }, waitForSelector: { selector: "#astry-probe", timeout: 15_000 },
+    url: `${link(request, body.id, meta.name)}?probe=1`, viewport: { width: 360, height: 740 }, waitForSelector: { selector: "#astry-probe", timeout: 20_000 },
     screenshotOptions: { type: "jpeg", quality: 75 }, actionTimeout: 40_000,
   });
   if (!r.ok) {
