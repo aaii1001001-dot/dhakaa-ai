@@ -180,11 +180,14 @@ class ScreensTest {
     }
 
     @Test fun caesarSheets() {
-        val names = com.astry.code.llm.CAESARS.map { it.name }
+        val names = com.astry.code.llm.CAESARS.map { it.name }.take(4)
         rule.runOnUiThread { vm.showForTest(com.astry.code.llm.PROVIDERS.first { it.id == "caesar" }, names + "claude-opus-5.6") ; vm.modelSheet = true }
         shot("19_caesar")
         names.forEach { rule.onAllNodesWithText(it).onLast().assertExists() }
         rule.onNodeWithText("الأقوى · مدفوع من رصيدك", substring = true).assertExists()
+        rule.runOnUiThread { vm.showForTest(vm.provider, com.astry.code.llm.CAESARS.map { it.name }) }
+        rule.onAllNodes(hasSetTextAction()).onLast().performTextInput("DeepSeek") // found by what it is built on
+        rule.onNodeWithText("نيرو", substring = true).assertExists(); shot("21_family")
         rule.runOnUiThread { vm.modelSheet = false; vm.providerSheet = true }
         rule.onNodeWithText("وسيط مستقل", substring = true).assertExists(); shot("20_caesar_key")
         rule.runOnUiThread { vm.providerSheet = false }

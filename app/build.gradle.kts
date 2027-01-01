@@ -20,8 +20,8 @@ android {
         applicationId = "com.astry.code"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.7.0"
+        versionCode = 12
+        versionName = "1.8.0"
         // Address of the deployed server/ worker, for example https://astry-server.name.workers.dev
         buildConfigField("String", "ASTRY_URL", "\"${providers.gradleProperty("astryUrl").getOrElse("")}\"")
     }

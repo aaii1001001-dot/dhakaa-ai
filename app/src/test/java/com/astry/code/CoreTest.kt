@@ -203,7 +203,9 @@ class CoreTest {
             val r = server.takeRequest()
             assertEquals(c.id, JSONObject(r.body.readUtf8()).getString("model")); assertEquals("Bearer k", r.getHeader("Authorization"))
         }
-        assertEquals(listOf(true, true, true, false), CAESARS.map { isFree(it.name) })
+        assertEquals(listOf("glm-5.4"), CAESARS.filter { !isFree(it.name) }.map { it.id })
+        assertEquals(CAESARS.size, (CAESARS.map { it.name }.toSet().size + CAESARS.map { it.id }.toSet().size) / 2)
+        assertTrue(CAESARS.all { it.base.isNotBlank() } && PROVIDERS.last().id == "custom" && PROVIDERS.map { it.id }.toSet().size == PROVIDERS.size)
         // A firewall page is not shown to the user as a bad key.
         server.enqueue(MockResponse().setResponseCode(403).setBody("<!DOCTYPE html><title>Attention</title>"))
         val x = runCatching { llm.models(Endpoint(p, server.url("/v1").toString(), "k", "")) }.exceptionOrNull() as LlmException

@@ -53,6 +53,7 @@ import com.astry.code.llm.PROVIDERS
 import com.astry.code.llm.Provider
 import com.astry.code.llm.astryUrl
 import com.astry.code.llm.CAESARS
+import com.astry.code.llm.CAESAR_MORE
 import com.astry.code.llm.caesar
 import com.astry.code.llm.canStandIn
 import com.astry.code.llm.checkUrl
@@ -241,8 +242,10 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             runCatching { llm.models(at) }.getOrDefault(emptyList()).filter { isFree(it) && canStandIn(it) && it != e.model }
                 .sortedByDescending { if (it == chosen) 100 else strength(it) }.take(3).map { at.copy(model = it) }
         }
+        // Another free model on the same key, in case only the chosen one is busy.
+        val kin = if (e.provider.id != "caesar") emptyList() else CAESARS.filter { it.name != e.model && isFree(it.name) }.sortedByDescending { strength(it.base) }.take(2).map { e.copy(model = it.name) }
         val own = PROVIDERS.first()
-        return free + if (e.provider.id == own.id || checkUrl(url(own)) != null) emptyList() else listOf(Endpoint(own, url(own), "", ASTRY_MODEL, 0, device(own)))
+        return kin + free + if (e.provider.id == own.id || checkUrl(url(own)) != null) emptyList() else listOf(Endpoint(own, url(own), "", ASTRY_MODEL, 0, device(own)))
     }
 
     /** Returns false when nothing was sent (no text, or the provider still needs setup). */
@@ -416,13 +419,13 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         modelsJob = viewModelScope.launch {
             try {
                 val named = if (p.id == "caesar") CAESARS.map { it.name } else emptyList()
-                val l = named + try {
+                val l = (named + try {
                     llm.models(Endpoint(p, url(p), set.key(p.id), "", device = device(p)))
                 } catch (x: LlmException) {
                     // The named models are known without the list, so only a refused key matters here.
                     if (named.isEmpty() || x.status == 401) throw x
-                    emptyList()
-                }
+                    CAESAR_MORE
+                }).distinct()
                 models = l
             } catch (e: CancellationException) {
                 throw e

@@ -101,7 +101,7 @@ fun ModelSheet(vm: AppVm) = Sheet("اختر النموذج", { vm.modelSheet = f
     if (anyFree) Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
         listOf("الكل" to false, "المجاني فقط" to true).forEach { (t, v) -> PillBtn(t, Modifier.semantics { selected = free == v }, color = if (free == v) Pearl else CardHigh) { free = v } }
     }
-    val shown = remember(vm.models, q, free) { vm.models.filter { it.contains(q.trim(), true) && (!free || isFree(it)) }.sortedByDescending(::strength) }
+    val shown = remember(vm.models, q, free) { vm.models.filter { (it.contains(q.trim(), true) || caesar(it)?.base?.contains(q.trim(), true) == true) && (!free || isFree(it)) }.sortedByDescending(::strength) }
     LazyColumn(Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 420.dp), contentPadding = PaddingValues(vertical = 10.dp)) {
         if (vm.modelsLoading) item { Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) { Logo(96.dp, breathing = true); Text("جارٍ تحميل النماذج…", color = Dim) } }
         vm.modelsError?.let { e -> item { Column(Modifier.fillMaxWidth().padding(8.dp), Arrangement.spacedBy(10.dp)) { Text(e, color = Red, fontSize = 14.sp); PillBtn("إعادة المحاولة", solid = false) { vm.loadModels() } } } }
@@ -136,7 +136,7 @@ fun ProviderSheet(vm: AppVm) = Sheet("المزود", { vm.providerSheet = false 
             Text("نماذج جاهزة في التطبيق: Nova للاستخدام اليومي، وPro للكود والمهام الصعبة ويستهلك الحصة أسرع 3 مرات. لا تحتاج مفتاحاً، ولها حد يومي مجاني. تمر رسائلك عبر سيرفر ASTRY على Cloudflare.", color = Dim, fontSize = 14.sp, lineHeight = 22.sp)
             Field(url, { url = it }, "رابط السيرفر: astry-server.xxx.workers.dev", keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri))
         } else Field(key, { key = it }, if (has) "المفتاح محفوظ. اكتب مفتاحاً جديداً لتغييره" else "مفتاح API", keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), transform = PasswordVisualTransformation())
-        if (p.id == "caesar") Text("سيزر 1.3 و1.5 و5.5 و6.8 تعمل عبر موقع APInex، وهو وسيط مستقل عن ASTRY وعن أصحاب النماذج. تمر رسائلك عليه، فلا ترسل فيها كلمات مرور أو أشياء خاصة. المفتاح يبدأ بـ sk-apx.", color = Dim, fontSize = 14.sp, lineHeight = 22.sp)
+        if (p.id == "caesar") Text("سيزر ونيرو وصقر وبقية العائلة تعمل عبر موقع APInex، وهو وسيط مستقل عن ASTRY وعن أصحاب النماذج. تمر رسائلك عليه، فلا ترسل فيها كلمات مرور أو أشياء خاصة. المفتاح يبدأ بـ sk-apx.", color = Dim, fontSize = 14.sp, lineHeight = 22.sp)
         if (p.id != "astry") Text("يُشفَّر المفتاح ويبقى في هذا الهاتف، ولا يُرسل إلا إلى ${if (p.id == "caesar") "APInex" else p.name}.", color = Dim, fontSize = 13.sp)
         error?.let { Text(it, color = Red, fontSize = 14.sp) }
         PillBtn("حفظ واتصال", Modifier.fillMaxWidth()) {

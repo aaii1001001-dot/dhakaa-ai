@@ -47,19 +47,38 @@ val PROVIDERS = listOf(
     Provider("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "https://aistudio.google.com/apikey"),
     Provider("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "https://platform.deepseek.com/api_keys"),
     Provider("groq", "Groq", "https://api.groq.com/openai/v1", "https://console.groq.com/keys"),
+    Provider("nvidia", "NVIDIA", "https://integrate.api.nvidia.com/v1", "https://build.nvidia.com/settings/api-keys"),
+    Provider("mistral", "Mistral", "https://api.mistral.ai/v1", "https://console.mistral.ai/api-keys"),
+    Provider("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "https://cloud.cerebras.ai"),
+    Provider("xai", "Grok (xAI)", "https://api.x.ai/v1", "https://console.x.ai"),
+    Provider("huggingface", "Hugging Face", "https://router.huggingface.co/v1", "https://huggingface.co/settings/tokens"),
     Provider("custom", "خادمك الخاص", "", needsKey = false),
 )
 
 /** A model shown under ASTRY's name. [id] is what APInex calls it and [base] is what it is, which the app always shows. */
 data class Caesar(val name: String, val id: String, val base: String, val about: String)
 
-/** The names begin with a mark that keeps "ASTRY" first on a right-to-left line. All four accept images and tools, by the provider's public catalogue. */
+/** The names begin with a mark that keeps "ASTRY" first on a right-to-left line. All accept tools, and images unless it says otherwise, by the provider's public catalogue. */
 val CAESARS = listOf(
     Caesar("\u200FASTRY سيزر 1.3", "free/glm-5.3-flash", "GLM 5.3 Flash", "سريع · مجاني"),
     Caesar("\u200FASTRY سيزر 1.5", "free/qwen-3.8-max", "Qwen 3.8 Max", "متوسط · مجاني"),
     Caesar("\u200FASTRY سيزر 5.5", "free/kimi-k3", "Kimi K3", "قوي · مجاني"),
     Caesar("\u200FASTRY سيزر 6.8", "glm-5.4", "GLM 5.4", "الأقوى · مدفوع من رصيدك"),
+    Caesar("\u200FASTRY أوكتافيوس 1.0", "free/glm-5.3", "GLM 5.3", "الأقوى في الكود · مجاني · لا يرى الصور"),
+    Caesar("\u200FASTRY نيرو 1.0", "free/deepseek-v4-pro-0813", "DeepSeek V4 Pro", "كود وتفكير · مجاني · لا يرى الصور"),
+    Caesar("\u200FASTRY صقر 1.0", "free/deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash", "سريع ومتوازن · مجاني"),
+    Caesar("\u200FASTRY تيتان 1.0", "free/hy4", "HY 4", "مهام طويلة · مجاني"),
+    Caesar("\u200FASTRY ماركوس 1.0", "free/kimi-k2.8", "Kimi K2.8", "وكلاء وأدوات · مجاني"),
+    Caesar("\u200FASTRY ليث 1.0", "free/mimo-v2.6-pro", "MiMo V2.6 Pro", "استخدام يومي · مجاني"),
+    Caesar("\u200FASTRY رعد 1.0", "free/minimax-m3", "MiniMax M3", "كتابة وأفكار · مجاني"),
+    Caesar("\u200FASTRY برق 1.0", "free/hy4.1-flash", "Hy 4.1 Flash", "سريع وموفّر · مجاني"),
+    Caesar("\u200FASTRY ومضة 1.0", "free/minimax-m3.1-flash", "MiniMax M3.1 Flash", "سريع وموفّر · مجاني"),
+    Caesar("\u200FASTRY شهاب 1.0", "free/mimo-v2.6-flash", "MiMo V2.6 Flash", "ردود سريعة · مجاني"),
+    Caesar("\u200FASTRY أطلس 1.0", "free/qwen4-35B-A3B", "Qwen4 35B", "خفيف وموفّر · مجاني"),
 )
+
+/** Free there under their makers' names, so they are listed even when the provider's list can't be read. */
+val CAESAR_MORE = listOf("free/claude-opus-4.6", "free/claude-sonnet-4.6", "free/gemini-3.1-pro", "free/gemini-3.8-flash", "free/gpt-6-luna", "free/muse-spark-1.3")
 const val CAESAR = "\u200FASTRY سيزر 5.5"
 
 fun caesar(model: String) = CAESARS.firstOrNull { it.name == model }
